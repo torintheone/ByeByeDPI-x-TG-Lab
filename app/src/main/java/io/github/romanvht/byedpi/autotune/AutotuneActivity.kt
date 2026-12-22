@@ -21,6 +21,7 @@ import io.github.romanvht.byedpi.R
 import io.github.romanvht.byedpi.activities.BaseActivity
 import io.github.romanvht.byedpi.activities.TestActivity
 import io.github.romanvht.byedpi.autotune.core.*
+import io.github.romanvht.byedpi.autotune.core.Target
 import io.github.romanvht.byedpi.data.AppStatus
 import io.github.romanvht.byedpi.databinding.ActivityAutotuneBinding
 import io.github.romanvht.byedpi.databinding.ItemAutotuneResultBinding

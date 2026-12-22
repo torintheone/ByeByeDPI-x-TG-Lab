@@ -26,3 +26,11 @@ for the respective portions.
 
 3) ByeDPI (ciadpi), hev-socks5-tunnel, and other dependencies remain under
    their original licenses; see README.md and upstream repositories.
+
+Modification
+------------
+
+ByeByeDPI × TG Lab, 2026, https://github.com/torintheone/ByeByeDPI-x-TG-Lab
+An independent modification of ByeByeDPI x tg by EwenLoy. Changes since the
+base release named in UPSTREAM.md: strategy generator (package autotune),
+application id and name, build and release workflows. Same licence.

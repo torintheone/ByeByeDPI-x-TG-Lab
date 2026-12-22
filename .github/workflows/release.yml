@@ -1,0 +1,138 @@
+name: release
+
+# A release appears when version.properties on main names a version that has none yet.
+on:
+  push:
+    branches: [ main ]
+    paths: [ version.properties ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      name: ${{ steps.version.outputs.name }}
+      code: ${{ steps.version.outputs.code }}
+      needed: ${{ steps.version.outputs.needed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          name=$(sed -n 's/^versionName=//p' version.properties)
+          code=$(sed -n 's/^versionCode=//p' version.properties)
+          [[ "$name" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$code" =~ ^[0-9]+$ ]] || { echo "::error::Bad version.properties"; exit 1; }
+          needed=true
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --jq '.[].ref')
+          if grep -qx "refs/tags/v$name" <<<"$tags"; then
+            echo "::notice::v$name is already published and will not be replaced"
+            needed=false
+          fi
+          { echo "name=$name"; echo "code=$code"; echo "needed=$needed"; } >> "$GITHUB_OUTPUT"
+
+  verify:
+    needs: plan
+    if: needs.plan.outputs.needed == 'true'
+    uses: ./.github/workflows/verify.yml
+
+  # Runs project code and therefore has no secrets.
+  build:
+    needs: [ plan, verify ]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: ./gradlew assembleRelease
+      - run: bash scripts/check-apk.sh app/build/outputs/apk/release/app-universal-release-unsigned.apk
+      - name: Complete sources of this APK
+        env:
+          NAME: ${{ needs.plan.outputs.name }}
+        run: |
+          mkdir out
+          cp app/build/outputs/apk/release/app-universal-release-unsigned.apk out/unsigned.apk
+          cp UPSTREAM.md out/
+          awk -v v="## $NAME" '$0==v{on=1;next} /^## /{on=0} on' CHANGELOG.md > out/changes.md
+          test -s out/changes.md || { echo "::error::CHANGELOG.md has no section for $NAME"; exit 1; }
+          git clean -xdfq -e out
+          tar --exclude-vcs --exclude=./out --transform "s,^\.,ByeByeDPI-x-TG-Lab-$NAME," -czf "/tmp/sources.tar.gz" .
+          mv /tmp/sources.tar.gz out/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned
+          path: out
+          retention-days: 3
+
+  # Has the key and therefore runs nothing from the project.
+  publish:
+    needs: [ plan, build ]
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: unsigned
+      - name: Sign
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          CERT_SHA256: ${{ vars.CERT_SHA256 }}
+          NAME: ${{ needs.plan.outputs.name }}
+        run: |
+          for item in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD CERT_SHA256; do
+            [ -n "${!item}" ] || { echo "::error::$item is not set in the release environment. Nothing was published."; exit 1; }
+          done
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          key="$RUNNER_TEMP/release.keystore"
+          trap 'rm -f "$key"' EXIT
+          (umask 077; printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$key")
+          apk="ByeByeDPI-x-TG-Lab-$NAME-universal.apk"
+          "$tools/apksigner" sign --ks "$key" --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD --out "$apk" unsigned.apk
+          "$tools/zipalign" -c 4 "$apk"
+          actual=$("$tools/apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          expected=$(tr -d ': ' <<<"$CERT_SHA256" | tr 'A-F' 'a-f')
+          [ "$actual" = "$expected" ] || { echo "::error::Certificate $actual is not the expected one"; exit 1; }
+          mv sources.tar.gz "ByeByeDPI-x-TG-Lab-$NAME-sources.tar.gz"
+          sha256sum "$apk" "ByeByeDPI-x-TG-Lab-$NAME-sources.tar.gz" > SHA256SUMS.txt
+          {
+            cat changes.md
+            echo
+            echo "Независимая модификация [ByeByeDPI x tg](https://github.com/EwenLoy/ByeByeDPI-x-tg). An independent modification."
+            echo
+            echo "- $(grep '^- Tag:' UPSTREAM.md | sed 's/^- Tag:/База \/ Base:/')"
+            echo "- SHA-256 APK: \`$(cut -d' ' -f1 SHA256SUMS.txt | head -1)\`"
+            echo "- SHA-256 сертификата / of the certificate: \`$actual\`"
+            echo "- Исходники с подмодулями / Sources with submodules: \`ByeByeDPI-x-TG-Lab-$NAME-sources.tar.gz\`"
+          } > notes.md
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ needs.plan.outputs.name }}
+        run: |
+          # The draft becomes visible only when every file is in place.
+          gh release create "v$NAME" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "ByeByeDPI × TG Lab $NAME" --notes-file notes.md \
+            "ByeByeDPI-x-TG-Lab-$NAME-universal.apk" "ByeByeDPI-x-TG-Lab-$NAME-sources.tar.gz" SHA256SUMS.txt UPSTREAM.md
+          gh release edit "v$NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest

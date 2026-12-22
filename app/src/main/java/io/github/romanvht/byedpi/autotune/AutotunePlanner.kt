@@ -2,6 +2,7 @@ package io.github.romanvht.byedpi.autotune
 
 import android.content.Context
 import io.github.romanvht.byedpi.autotune.core.*
+import io.github.romanvht.byedpi.autotune.core.Target
 import io.github.romanvht.byedpi.utility.DomainListUtils
 import io.github.romanvht.byedpi.utility.HistoryUtils
 import io.github.romanvht.byedpi.utility.getPreferences
