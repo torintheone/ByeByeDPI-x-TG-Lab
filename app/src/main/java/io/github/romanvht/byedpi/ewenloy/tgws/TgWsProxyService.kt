@@ -396,7 +396,7 @@ class TgWsProxyService : Service() {
             }
             val nMgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nMgr.cancel(RuntimeNotification.ID)
-            stopForeground(STOP_FOREGROUND_REMOVE)
+            androidx.core.app.ServiceCompat.stopForeground(this@TgWsProxyService, androidx.core.app.ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
     }
