@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import androidx.core.content.ContextCompat
 import androidx.core.app.NotificationCompat
 import io.github.romanvht.byedpi.R
 import io.github.romanvht.byedpi.activities.MainActivity
@@ -116,7 +117,7 @@ object RuntimeNotification {
 
     /** Обновляет общее уведомление или убирает его, если ничего не запущено. */
     fun sync(context: Context) {
-        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        val manager = ContextCompat.getSystemService(context, NotificationManager::class.java) ?: return
         val mode = runningMode()
         val running = mode != null || TgWsProxyService.isRunning.value
         if (running) manager.notify(ID, build(context, mode)) else manager.cancel(ID)

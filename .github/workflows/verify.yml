@@ -44,6 +44,10 @@ jobs:
       - name: Lint
         run: ./gradlew lintDebug -PrunLint
         continue-on-error: true
+      - name: Lint messages
+        run: |
+          find app/build/intermediates/lint_intermediate_text_report -name '*.txt' -exec cat {} + |
+            grep -oE 'src/[^ ]+: (Error|Warning): .*\]$' | sort -u | head -250 || true
       - uses: actions/upload-artifact@v4
         with:
           name: debug-apk
