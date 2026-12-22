@@ -44,6 +44,11 @@ val buildTimeStamp: String = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
 
 val buildStamp: String = "$buildGitHash | $buildTimeStamp"
 
+// Own version. versionCode only grows and never depends on CI counters.
+val labVersion = Properties().apply {
+    rootProject.file("version.properties").inputStream().use { load(it) }
+}
+
 android {
     namespace = "io.github.romanvht.byedpi"
     //noinspection GradleDependency
@@ -61,6 +66,13 @@ android {
         buildConfigField("String", "BUILD_STAMP", "\"$buildStamp\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // Identity of this modification. The lines above stay as in the original project,
+        // so that merging its releases does not conflict here.
+        buildConfigField("String", "BASE_VERSION", "\"$versionName\"")
+        applicationId = "io.github.torintheone.byebyedpitglab"
+        versionCode = labVersion.getProperty("versionCode").toInt()
+        versionName = labVersion.getProperty("versionName")
 
         ndk {
             abiFilters.addAll(abis)
@@ -169,6 +181,11 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.7.0")
+}
+
+// Path to ciadpi built for this computer: ./gradlew testDebugUnitTest -Dciadpi=/path
+tasks.withType<Test>().configureEach {
+    System.getProperty("ciadpi")?.let { systemProperty("ciadpi", it) }
 }
 
 tasks.register<Exec>("runNdkBuild") {

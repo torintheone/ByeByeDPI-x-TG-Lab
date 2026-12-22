@@ -38,6 +38,7 @@ object DiagnosticUtils {
             appendLine(value(context, R.string.diagnostic_kernel_version, Os.uname().release))
             appendLine(value(context, R.string.diagnostic_app_version, BuildConfig.VERSION_NAME))
             // Build stamp: lets us tell user builds apart without asking.
+            appendLine("Base: ByeByeDPI x tg ${BuildConfig.BASE_VERSION}")
             appendLine("Build: ${BuildConfig.VERSION_CODE} | ${BuildConfig.BUILD_STAMP}")
 
             appendLine()

@@ -43,6 +43,8 @@ class AutotuneSession(
     private val control = Candidate(0, controlCommand, Origin.CONTROL)
     private val candidates = mutableListOf(control)
     private val runs = mutableListOf<CandidateRun>()
+    /** [report] may be called from another thread while the search goes on. */
+    private val lock = Any()
     private val byId = HashMap<Int, List<CandidateRun>>()
     private var finalists: List<Candidate> = emptyList()
     private var controlResourceOk: Boolean? = null
@@ -73,7 +75,8 @@ class AutotuneSession(
         if (first?.probes?.any { it.verdict == Verdict.URL_EXPIRED } == true) mediaExpired = true
         publish(Stage.SCREENING)
         val searchEnd = search()
-        finalists = ranked().filter { score(it) > 0 }.take(MAX_FINALISTS)
+        val chosen = ranked().filter { score(it) > 0 }.take(MAX_FINALISTS)
+        synchronized(lock) { finalists = chosen }
         if (finalists.isEmpty()) return searchEnd
         return finals() ?: searchEnd
     }
@@ -124,7 +127,7 @@ class AutotuneSession(
         if (remainingMs < reservedTime + average) return StopReason.TIME_LIMIT
         val spent = runs.maxOfOrNull { run -> run.probes.sumOf { it.bytes } } ?: 0
         if (budget.bytesLeft < spent * (finalRuns + 1)) return StopReason.TRAFFIC_LIMIT
-        candidates += candidate
+        synchronized(lock) { candidates += candidate }
         publish()
         measure(candidate, Phase.SCREENING, round)
         publish()
@@ -181,8 +184,10 @@ class AutotuneSession(
             complete = error == null && results != null && results.none { it.verdict == Verdict.BUDGET_EXCEEDED },
             durationMs = now() - begin,
         )
-        runs += run
-        byId[candidate.id] = byId[candidate.id].orEmpty() + run
+        synchronized(lock) {
+            runs += run
+            byId[candidate.id] = byId[candidate.id].orEmpty() + run
+        }
         return run.takeIf { results != null }
     }
 
@@ -203,7 +208,7 @@ class AutotuneSession(
     }
 
     /** Valid at any moment, so partial results survive a stop. */
-    fun report(reason: StopReason): SessionReport {
+    fun report(reason: StopReason): SessionReport = synchronized(lock) {
         val complete = finalists.isNotEmpty() && reason !in CUT_SHORT
         val pool = if (finalists.isEmpty()) ranked().take(MAX_FINALISTS) else {
             // Order finalists by repeated measurements when there are any.
@@ -217,7 +222,7 @@ class AutotuneSession(
         val everythingFailed = best.isEmpty() && reason !in CUT_SHORT && runs.any { it.complete }
         val controlRates = runs.filter { it.candidateId == 0 && it.complete }
             .map { Evaluation.primary(Evaluation.stats(listOf(it)), target, media).rate }
-        return SessionReport(
+        SessionReport(
             sessionId = sessionId,
             startedAt = startedAt,
             durationMs = now() - started,

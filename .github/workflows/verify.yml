@@ -1,0 +1,88 @@
+name: verify
+
+on:
+  pull_request:
+  push:
+    branches: [ main, 'lab/**' ]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Sources, licences and pinned versions
+        run: bash scripts/check-sources.sh
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build the engine for this computer
+        run: |
+          cp -r app/src/main/cpp/byedpi "$RUNNER_TEMP/engine"
+          make -C "$RUNNER_TEMP/engine"
+      - name: Unit tests
+        run: ./gradlew testDebugUnitTest -Dciadpi="$RUNNER_TEMP/engine/ciadpi"
+      - name: Debug and unsigned release APK
+        run: ./gradlew assembleDebug assembleRelease
+      - name: Check the APK
+        run: bash scripts/check-apk.sh app/build/outputs/apk/release/app-universal-release-unsigned.apk
+      - name: Lint
+        run: ./gradlew lintDebug -PrunLint
+        continue-on-error: true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: debug-apk
+          path: |
+            app/build/outputs/apk/debug/app-universal-debug.apk
+            app/build/reports/lint-results-debug.html
+          retention-days: 14
+
+  device:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [ 26, 34 ]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Build
+        run: ./gradlew assembleDebug assembleDebugAndroidTest
+      - name: Tests on the emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          target: ${{ matrix.api >= 30 && 'google_apis' || 'default' }}
+          disable-animations: true
+          script: bash scripts/device-test.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: device-${{ matrix.api }}
+          path: device-output
+          retention-days: 14

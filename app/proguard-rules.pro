@@ -42,3 +42,7 @@
 -adaptclassstrings
 -adaptresourcefilecontents **.xml,**.json
 -adaptresourcefilenames **.xml,**.json
+
+# Search reports are stored as JSON, CommandValidator is called from JNI
+-keep class io.github.romanvht.byedpi.autotune.core.** { *; }
+-keep class io.github.romanvht.byedpi.autotune.CommandValidator { *; }

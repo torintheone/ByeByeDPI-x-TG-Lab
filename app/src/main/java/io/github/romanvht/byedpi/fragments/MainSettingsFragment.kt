@@ -132,7 +132,8 @@ class MainSettingsFragment : PreferenceFragmentCompat() {
                 true
             }
 
-        findPreferenceNotNull<Preference>("version").summary = BuildConfig.VERSION_NAME
+        findPreferenceNotNull<Preference>("version").summary =
+            "${BuildConfig.VERSION_NAME}, ByeByeDPI x tg ${BuildConfig.BASE_VERSION}"
         findPreferenceNotNull<Preference>("byedpi_version").summary = "0.17.3 (ba53229)"
 
         updatePreferences()

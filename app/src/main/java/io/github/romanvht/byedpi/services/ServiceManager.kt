@@ -8,6 +8,7 @@ import android.net.VpnService
 import android.os.Build
 import android.util.Log
 import io.github.romanvht.byedpi.R
+import io.github.romanvht.byedpi.autotune.TestSessions
 import io.github.romanvht.byedpi.data.*
 import io.github.romanvht.byedpi.utility.RuntimeNotification
 import io.github.romanvht.byedpi.utility.createPauseNotification
@@ -73,7 +74,7 @@ object ServiceManager {
         val app = context.applicationContext as Application
         val command = commands.incrementAndGet()
         scope.launch {
-            if (TestService.isRunning) return@launch
+            if (TestSessions.isRunning) return@launch
             restore(app)
             session?.let { stopSession(it) }
             if (commands.get() == command) startSession(app, mode, command)
@@ -88,7 +89,7 @@ object ServiceManager {
     suspend fun handleAction(context: Context, action: String, mode: Mode, sourcePid: Int = 0) {
         val app = context.applicationContext as Application
         withContext(Dispatchers.Main.immediate) {
-            if (TestService.isRunning) return@withContext
+            if (TestSessions.isRunning) return@withContext
             restore(app)
             val activePid = session?.engine?.processId?.takeIf { it > 0 } ?: NativeEngine.running(app)?.second
             if (sourcePid > 0 && sourcePid != activePid) return@withContext
@@ -127,7 +128,7 @@ object ServiceManager {
                 STOP_ACTION, PAUSE_ACTION -> {
                     val activeMode = session?.mode ?: mode
                     waitStop()
-                    if (session != null || TestService.isRunning) return@withContext
+                    if (session != null || TestSessions.isRunning) return@withContext
                     if (action == PAUSE_ACTION) {
                         val notifications = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                         val channel = if (activeMode == Mode.VPN) "ByeDPIVpn" else "ByeDPI Proxy"
@@ -148,7 +149,7 @@ object ServiceManager {
         command: Long,
         configured: CompletableDeferred<Boolean>? = null,
     ): Boolean = mutex.withLock {
-        if (TestService.isRunning || commands.get() != command) return@withLock false
+        if (TestSessions.isRunning || commands.get() != command) return@withLock false
         restore(app)
         session?.let { previous ->
             if (!previous.stopping && previous.mode == mode) {
@@ -158,7 +159,7 @@ object ServiceManager {
             }
             stopSession(previous)
         }
-        if (TestService.isRunning || commands.get() != command) return@withLock false
+        if (TestSessions.isRunning || commands.get() != command) return@withLock false
 
         val current = Session(mode, NativeEngine(app, mode))
         session = current
@@ -195,7 +196,7 @@ object ServiceManager {
 
     private fun restore(app: Application) {
         application = app
-        if (session != null || TestService.isRunning) return
+        if (session != null || TestSessions.isRunning) return
         val running = NativeEngine.running(app)
         if (running == null) {
             app.stopService(Intent(app, ByeDpiVpnService::class.java))

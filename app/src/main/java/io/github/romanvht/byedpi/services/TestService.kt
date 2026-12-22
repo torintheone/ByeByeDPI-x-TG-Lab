@@ -19,6 +19,8 @@ import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import io.github.romanvht.byedpi.R
 import io.github.romanvht.byedpi.activities.TestActivity
+import io.github.romanvht.byedpi.autotune.AutotuneService
+import io.github.romanvht.byedpi.autotune.TestSessions
 import io.github.romanvht.byedpi.data.*
 import io.github.romanvht.byedpi.utility.*
 import kotlinx.coroutines.*
@@ -45,7 +47,7 @@ class TestService : Service() {
             get() = state.value.isRunning
 
         fun start(context: Context) {
-            if (isRunning) return
+            if (TestSessions.isRunning || AutotuneService.state.value.isBusy) return
             ServiceManager.refresh(context)
             val previous = state.value
             mutableState.value = previous.copy(

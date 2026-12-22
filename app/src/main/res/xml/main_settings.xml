@@ -223,7 +223,7 @@
             android:icon="@drawable/ic_github">
             <intent
                 android:action="android.intent.action.VIEW"
-                android:data="https://github.com/EwenLoy/ByeByeDPI-x-tg" />
+                android:data="https://github.com/torintheone/ByeByeDPI-x-TG-Lab" />
         </Preference>
 
         <Preference

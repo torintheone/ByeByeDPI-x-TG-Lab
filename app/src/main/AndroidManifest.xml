@@ -72,6 +72,12 @@
             android:exported="false"/>
 
         <activity
+            android:name=".autotune.AutotuneActivity"
+            android:label="@string/autotune_title"
+            android:launchMode="singleTop"
+            android:exported="false"/>
+
+        <activity
             android:name=".activities.TgWsLogsActivity"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:label="@string/tg_ws_logs_title"
@@ -116,6 +122,11 @@
 
         <service
             android:name=".services.TestService"
+            android:foregroundServiceType="dataSync"
+            android:exported="false" />
+
+        <service
+            android:name=".autotune.AutotuneService"
             android:foregroundServiceType="dataSync"
             android:exported="false" />
 

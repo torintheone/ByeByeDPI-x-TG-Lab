@@ -17,6 +17,8 @@ import java.io.File
 
 object SettingsUtils {
     private const val TAG = "SettingsUtils"
+    /** The app this one is based on. Its export has the same format. */
+    private const val ORIGINAL_APPLICATION_ID = "io.github.ewenloy.byedpixtg"
     private val separatePreferenceKeys = setOf("byedpi_command_history", "selected_apps")
 
     enum class Section {
@@ -140,7 +142,7 @@ object SettingsUtils {
 
     private fun parseSettings(context: Context, json: String): AppSettings? {
         val settings = Gson().fromJson(json, AppSettings::class.java)
-        if (settings?.app == BuildConfig.APPLICATION_ID) return settings
+        if (settings?.app == BuildConfig.APPLICATION_ID || settings?.app == ORIGINAL_APPLICATION_ID) return settings
 
         Toast.makeText(context, R.string.import_failed, Toast.LENGTH_LONG).show()
         return null

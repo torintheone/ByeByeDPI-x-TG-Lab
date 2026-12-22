@@ -1,0 +1,15 @@
+android.permission.ACCESS_NETWORK_STATE
+android.permission.FOREGROUND_SERVICE
+android.permission.FOREGROUND_SERVICE_DATA_SYNC
+android.permission.FOREGROUND_SERVICE_SPECIAL_USE
+android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED
+android.permission.INTERNET
+android.permission.MANAGE_EXTERNAL_STORAGE
+android.permission.POST_NOTIFICATIONS
+android.permission.QUERY_ALL_PACKAGES
+android.permission.QUICKBOOT_POWERON
+android.permission.READ_EXTERNAL_STORAGE
+android.permission.RECEIVE_BOOT_COMPLETED
+android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS
+android.permission.WRITE_EXTERNAL_STORAGE
+io.github.torintheone.byebyedpitglab.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION

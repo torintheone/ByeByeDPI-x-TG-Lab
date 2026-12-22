@@ -19,6 +19,8 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.button.MaterialButton
 import io.github.romanvht.byedpi.R
+import io.github.romanvht.byedpi.autotune.AutotuneActivity
+import io.github.romanvht.byedpi.autotune.AutotuneService
 import io.github.romanvht.byedpi.adapters.StrategyResultAdapter
 import io.github.romanvht.byedpi.data.AppStatus
 import io.github.romanvht.byedpi.data.Mode
@@ -84,6 +86,10 @@ class TestActivity : BaseActivity() {
         }
 
         startStopButton.setOnClickListener {
+            if (AutotuneService.state.value.isBusy) {
+                AutotuneActivity.openRunning(this)
+                return@setOnClickListener
+            }
             startStopButton.isClickable = false
 
             if (isTesting) TestService.stop() else TestService.start(this)
@@ -183,7 +189,7 @@ class TestActivity : BaseActivity() {
     }
 
     private fun addToHistory(command: String) {
-        if (isTesting) return
+        if (isTesting || AutotuneService.state.value.isBusy) return
 
         prefs.edit(commit = true) { putString("byedpi_cmd_args", command) }
         lifecycleScope.launch(Dispatchers.IO) {

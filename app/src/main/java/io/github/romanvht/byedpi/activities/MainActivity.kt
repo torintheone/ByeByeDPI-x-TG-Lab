@@ -25,6 +25,10 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.lifecycle.lifecycleScope
 import io.github.romanvht.byedpi.R
+import io.github.romanvht.byedpi.autotune.AutotuneActivity
+import io.github.romanvht.byedpi.autotune.AutotuneRecovery
+import io.github.romanvht.byedpi.autotune.AutotuneService
+import io.github.romanvht.byedpi.autotune.TestSessions
 import io.github.romanvht.byedpi.data.*
 import io.github.romanvht.byedpi.databinding.ActivityMainBinding
 import io.github.romanvht.byedpi.ewenloy.tgws.EwenloyTgWsServiceExtension
@@ -210,7 +214,7 @@ class MainActivity : BaseActivity() {
         }
 
         binding.settingsButton.setOnClickListener {
-            if (TestService.isRunning) {
+            if (TestSessions.isRunning) {
                 Toast.makeText(this, R.string.test_unavailable, Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
@@ -239,6 +243,10 @@ class MainActivity : BaseActivity() {
 
         binding.testProxyButton.setOnClickListener {
             startActivity(Intent(this, TestActivity::class.java))
+        }
+
+        binding.autotuneButton.setOnClickListener {
+            startActivity(Intent(this, AutotuneActivity::class.java))
         }
 
         // Тап по статус-строке TG WS — открыть логи прокси
@@ -290,12 +298,13 @@ class MainActivity : BaseActivity() {
             requestBatteryOptimization()
         }
 
-        if (!TestService.isRunning && getPreferences().getBoolean("auto_connect", false) &&
+        if (!TestSessions.isRunning && getPreferences().getBoolean("auto_connect", false) &&
             appStatus.first != AppStatus.Running) {
             this.start()
         }
 
         ShortcutUtils.update(this)
+        AutotuneRecovery.check(this)
     }
 
     override fun onResume() {
@@ -356,9 +365,11 @@ class MainActivity : BaseActivity() {
 
             R.id.action_close_app -> {
                 TestService.stop()
+                AutotuneService.stop(restoreConnection = false)
                 lifecycleScope.launch {
                     try {
                         TestService.awaitStopped()
+                        AutotuneService.awaitStopped()
                         ServiceManager.waitStop()
                     } catch (exception: Exception) {
                         Log.e(TAG, "Failed to stop service before closing", exception)
@@ -410,7 +421,7 @@ class MainActivity : BaseActivity() {
     }
 
     private fun start() {
-        if (TestService.isRunning) {
+        if (TestSessions.isRunning) {
             Toast.makeText(this, R.string.test_unavailable, Toast.LENGTH_SHORT).show()
             return
         }
