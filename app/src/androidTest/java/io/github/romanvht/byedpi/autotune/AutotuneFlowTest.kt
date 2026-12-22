@@ -65,7 +65,8 @@ class AutotuneFlowTest {
 
     private suspend fun <T> onMain(block: suspend () -> T): T = withContext(Dispatchers.Main) { block() }
 
-    private fun form(limits: Limits = Limits(4, 120_000, 60, 4_000_000, probeTimeoutMs = 3_000)) =
+    // The final comparison alone reserves 61 requests: 3 rounds, 4 commands, 5 checks and one spare.
+    private fun form(limits: Limits = Limits(4, 120_000, 100, 4_000_000, probeTimeoutMs = 3_000)) =
         AutotuneForm(Target.YOUTUBE, SearchMode.QUICK, null, true, limits, seed = 5)
 
     private suspend fun start(form: AutotuneForm) {
@@ -142,7 +143,7 @@ class AutotuneFlowTest {
         android.util.Log.i("AutotuneFlowTest", report.toString())
         assertTrue(report.stopReason.toString(), report.stopReason !in listOf(StopReason.FAILED, StopReason.CANCELLED))
         assertTrue(report.candidates.size in 2..4)
-        assertTrue(report.requests <= 60)
+        assertTrue(report.requests <= 100)
         assertTrue(report.runs.all { it.startError == null })
         assertTrue(report.candidates.drop(1).all { it.command.endsWith("-An $command") })
         assertEquals(command, context.getPreferences().getCmdArgs())
