@@ -3,7 +3,7 @@ package io.github.romanvht.byedpi.autotune.core
 /** What the person wants to improve. */
 enum class Target { YOUTUBE, INSTAGRAM, BOTH, CUSTOM }
 
-enum class SearchMode { QUICK, EXTENDED }
+enum class SearchMode { QUICK, EXTENDED, EXPERIMENTAL }
 
 /** Independent parts of a service. They are never merged into one number. */
 enum class Part {
@@ -85,13 +85,18 @@ data class Limits(
         private const val MIB = 1024L * 1024
 
         fun of(mode: SearchMode): Limits = when (mode) {
-            SearchMode.QUICK -> Limits(12, 3 * 60_000L, 120, 15 * MIB)
-            SearchMode.EXTENDED -> Limits(40, 10 * 60_000L, 400, 60 * MIB, probeTimeoutMs = 5_000)
+            SearchMode.QUICK -> Limits(16, 5 * 60_000L, 240, 20 * MIB)
+            SearchMode.EXTENDED -> Limits(40, 12 * 60_000L, 600, 60 * MIB, probeTimeoutMs = 5_000)
+            SearchMode.EXPERIMENTAL -> Limits(120, 30 * 60_000L, 2_000, 100 * MIB, parallel = 4)
         }
     }
 }
 
-enum class Origin { CONTROL, BUILT_IN, MUTATION, COMBINATION, READY_MADE }
+enum class Origin {
+    CONTROL, BUILT_IN, MUTATION, COMBINATION, READY_MADE,
+    /** Put together from random operations. */
+    RANDOM,
+}
 
 data class Candidate(
     val id: Int,
@@ -140,6 +145,17 @@ data class Recommendation(
     val candidateId: Int? = null,
 )
 
+/** First look at all known video servers with the control, before the comparison set is chosen. */
+data class ServerCheck(
+    val checked: Int,
+    val opened: Int,
+    /** Names that no longer exist. They say nothing about a strategy and are left out. */
+    val unresolved: Int,
+) {
+    /** Nothing is left that another strategy could open. */
+    val allOpened: Boolean get() = opened > 0 && opened == checked - unresolved
+}
+
 data class SessionReport(
     val sessionId: String,
     val startedAt: Long,
@@ -165,6 +181,7 @@ data class SessionReport(
     val engineVersion: String = "",
     /** Marks set by the person after watching real videos, keyed by candidate id. */
     val marks: Map<String, PlaybackMark> = emptyMap(),
+    val servers: ServerCheck? = null,
 )
 
 enum class PlaybackMark { PLAYS, PLAYS_WITH_STOPS, DOES_NOT_PLAY }

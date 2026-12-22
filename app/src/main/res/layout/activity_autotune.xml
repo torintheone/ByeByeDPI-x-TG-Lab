@@ -250,6 +250,11 @@
                         android:id="@+id/mode_extended"
                         style="@style/AutotuneOption"
                         android:text="@string/autotune_mode_extended" />
+
+                    <RadioButton
+                        android:id="@+id/mode_experimental"
+                        style="@style/AutotuneOption"
+                        android:text="@string/autotune_mode_experimental" />
                 </RadioGroup>
 
                 <TextView

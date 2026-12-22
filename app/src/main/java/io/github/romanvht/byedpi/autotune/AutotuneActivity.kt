@@ -61,7 +61,11 @@ class AutotuneActivity : BaseActivity() {
             else -> Target.YOUTUBE
         }
     private val mode: SearchMode
-        get() = if (binding.modeGroup.checkedRadioButtonId == R.id.mode_extended) SearchMode.EXTENDED else SearchMode.QUICK
+        get() = when (binding.modeGroup.checkedRadioButtonId) {
+            R.id.mode_extended -> SearchMode.EXTENDED
+            R.id.mode_experimental -> SearchMode.EXPERIMENTAL
+            else -> SearchMode.QUICK
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -147,9 +151,9 @@ class AutotuneActivity : BaseActivity() {
         val defaults = Limits.of(mode)
         fun EditText.number(range: LongRange, default: Long) = (text.toString().toLongOrNull() ?: default).coerceIn(range)
         return defaults.copy(
-            maxVariants = binding.limitVariants.number(3L..60, defaults.maxVariants.toLong()).toInt(),
-            maxDurationMs = binding.limitMinutes.number(1L..20, defaults.maxDurationMs / 60_000) * 60_000,
-            maxRequests = binding.limitRequests.number(40L..800, defaults.maxRequests.toLong()).toInt(),
+            maxVariants = binding.limitVariants.number(3L..150, defaults.maxVariants.toLong()).toInt(),
+            maxDurationMs = binding.limitMinutes.number(1L..60, defaults.maxDurationMs / 60_000) * 60_000,
+            maxRequests = binding.limitRequests.number(40L..3000, defaults.maxRequests.toLong()).toInt(),
             maxBodyBytes = binding.limitTraffic.number(1L..200, defaults.maxBodyBytes / MIB) * MIB,
         )
     }

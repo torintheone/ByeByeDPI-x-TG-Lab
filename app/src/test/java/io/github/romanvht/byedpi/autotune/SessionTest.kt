@@ -95,8 +95,11 @@ class SessionTest {
         ProbeSpec(Part.CONTROL, "https://c.example.com:${net.httpsPort}/", Expect.AVAILABILITY, 1000),
     )
 
-    private fun session(limits: Limits = Limits.of(SearchMode.QUICK), ready: List<Candidate> = emptyList(), seed: Long = 11) = AutotuneSession(
-        "id", Target.YOUTUBE, SearchMode.QUICK, seed, limits, plan(), original.render(),
+    private fun session(
+        limits: Limits = Limits.of(SearchMode.QUICK), ready: List<Candidate> = emptyList(), seed: Long = 11,
+        plan: ProbePlan = plan(), mode: SearchMode = SearchMode.QUICK,
+    ) = AutotuneSession(
+        "id", Target.YOUTUBE, mode, seed, limits, plan, original.render(),
         StrategyGenerator(seed, CommandComposer.separate(emptyList(), original), original, builtInStrategies()).also { it.markSeen(original) },
         false, ready, launcher, TestNet.tls, { System.nanoTime() / 1_000_000 },
     )
@@ -116,15 +119,65 @@ class SessionTest {
         val report = session.report(session.run())
         assertEquals(Advice.USE_CANDIDATE, report.recommendation.advice)
         assertTrue("-r" in report.candidates.single { it.id == report.recommendation.candidateId }.command)
-        assertTrue(report.candidates.size <= 12)
-        assertTrue(report.requests <= 120)
+        assertTrue(report.candidates.size <= 16)
+        assertTrue(report.requests <= 240)
         assertEquals(net.requests.size + report.runs.sumOf { r -> r.probes.count { it.verdict == Verdict.CONNECT_FAILED } }, report.requests)
         val finals = report.runs.filter { it.phase == Phase.FINAL }
         assertEquals(3, finals.count { it.candidateId == 0 })
         assertEquals(true, report.controlResourceOk)
         assertFalse(report.mediaConfirmed)
-        // The same checks for everyone.
-        assertEquals(1, report.runs.map { run -> run.probes.filter { it.part != Part.CONTROL }.map { it.host } }.toSet().size)
+        // The same checks for everyone, except variants rejected at the servers that matter.
+        val sets = report.runs.map { run -> run to run.probes.filter { it.part != Part.CONTROL }.map { it.host }.toSet() }
+        val (full, rejected) = sets.partition { it.second.size == 4 }
+        assertTrue(full.any { it.first.candidateId != 0 } && rejected.isNotEmpty())
+        for ((run, hosts) in rejected) {
+            assertEquals(Phase.SCREENING, run.phase)
+            assertEquals(setOf("v2.example.com", "v3.example.com", "v4.example.com"), hosts)
+            assertTrue(run.probes.none { it.verdict.isSuccess })
+        }
+    }
+
+    private fun wide() = plan(12).let { it.copy(probes = it.probes.take(5), pool = it.probes) }
+
+    /** The first five servers all open, so the old fixed set could never show a gain. */
+    @Test
+    fun comparesOnServersTheOriginalCannotOpen() = runBlocking {
+        net.unresolved += listOf("v2.example.com", "v7.example.com")
+        beforeRun = { command ->
+            net.refused.clear()
+            if ("-r" !in command) net.refused += listOf("v9.example.com", "v11.example.com")
+        }
+        val session = session(plan = wide())
+        val report = session.report(session.run())
+        assertEquals(ServerCheck(12, 8, 2), report.servers)
+        val hosts = report.runs.first().probes.filter { it.part == Part.YOUTUBE_VIDEO }.map { it.host }
+        assertEquals(5, hosts.size)
+        assertTrue(hosts.containsAll(listOf("v9.example.com", "v11.example.com")))
+        assertTrue(hosts.none { it in net.unresolved })
+        assertEquals(Advice.USE_CANDIDATE, report.recommendation.advice)
+    }
+
+    @Test
+    fun tellsWhenNothingIsLeftToGain() = runBlocking {
+        net.unresolved += "v2.example.com"
+        val session = session(plan = wide())
+        val report = session.report(session.run())
+        assertEquals(ServerCheck(12, 11, 1), report.servers)
+        assertTrue(report.servers!!.allOpened)
+        assertEquals(Advice.KEEP_NO_GAIN, report.recommendation.advice)
+    }
+
+    @Test
+    fun experimentalSearchGoesOnWhileServersStayClosed() = runBlocking {
+        simulateBlocking { false }
+        val session = session(Limits.of(SearchMode.EXPERIMENTAL), mode = SearchMode.EXPERIMENTAL)
+        val reason = session.run()
+        val report = session.report(reason)
+        assertEquals(StopReason.SEARCH_COMPLETE, reason)
+        assertEquals(120, report.candidates.size)
+        assertTrue(report.candidates.count { it.origin == Origin.RANDOM } > 15)
+        assertEquals(Advice.KEEP_NO_GAIN, report.recommendation.advice)
+        assertTrue(report.requests <= 2_000)
     }
 
     @Test

@@ -126,11 +126,24 @@ class StrategyTest {
     fun firstRoundChangesOneThingAndRecordsParent() {
         val original = parsed("-o1 -d3+s")
         val generator = StrategyGenerator(5, CommandComposer.separate(emptyList(), original), original, emptyList())
-        for (item in generator.nextRound(listOf(0), 12, 1)) {
+        for (item in generator.nextRound(listOf(0), 12, 1, explore = 0.0)) {
             assertEquals(Origin.MUTATION, item.candidate.origin)
             assertEquals(0, item.candidate.parentId)
             assertEquals(1, item.candidate.changes.size)
         }
+    }
+
+    @Test
+    fun experimentsDifferFromTheListAndFromEachOther() {
+        val original = parsed("-o1")
+        fun make() = StrategyGenerator(5, CommandComposer.separate(emptyList(), original), original, builtInStrategies())
+        val made = make().experiments(200)
+        assertEquals(200, made.map { it.candidate.command }.toSet().size)
+        assertTrue(made.all { it.candidate.origin == Origin.RANDOM })
+        assertEquals(made.map { it.candidate.command }, make().experiments(200).map { it.candidate.command })
+        val used = made.flatMap { it.strategy.args }.map { it.key }.toSet()
+        assertTrue(used.toString(), used.containsAll("sdoqfrntSQOemA".toList()))
+        made.forEach { parsed(it.candidate.command) }
     }
 
     @Test

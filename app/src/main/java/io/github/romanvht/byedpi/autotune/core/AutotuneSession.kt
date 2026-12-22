@@ -25,7 +25,7 @@ class AutotuneSession(
     private val mode: SearchMode,
     private val seed: Long,
     private val limits: Limits,
-    private val plan: ProbePlan,
+    plan: ProbePlan,
     private val controlCommand: String,
     private val generator: StrategyGenerator?,
     private val isolated: Boolean,
@@ -48,13 +48,18 @@ class AutotuneSession(
     private val byId = HashMap<Int, List<CandidateRun>>()
     private var finalists: List<Candidate> = emptyList()
     private var controlResourceOk: Boolean? = null
+    private var plan = plan
+    private var servers: ServerCheck? = null
+    /** Checks of the main measure that the control failed. Opening none of them means no gain. */
+    private var hard: List<ProbeSpec> = emptyList()
     private var stage = Stage.PREPARING
     private var finalRound = 0
     private var mediaExpired = false
 
     private val media: Boolean get() = plan.hasMedia && !mediaExpired
     private val remainingMs: Long get() = limits.maxDurationMs - (now() - started)
-    private val finalRuns = Evaluation.FINAL_ROUNDS * (MAX_FINALISTS + 1)
+    private val maxFinalists = if (mode == SearchMode.EXPERIMENTAL) 5 else 3
+    private val finalRuns = Evaluation.FINAL_ROUNDS * (maxFinalists + 1)
 
     /** Requests kept back for the repeated comparison with the control. */
     private val reservedRequests = finalRuns * plan.probes.size + 1
@@ -70,15 +75,50 @@ class AutotuneSession(
     suspend fun run(): StopReason {
         require(plan.probes.isNotEmpty())
         publish(Stage.CONTROL)
+        chooseServers()
         val first = measure(control, Phase.SCREENING, 0, withControlResource = true)
         controlResourceOk = first?.probes?.firstOrNull { it.part == Part.CONTROL }?.verdict?.isSuccess
         if (first?.probes?.any { it.verdict == Verdict.URL_EXPIRED } == true) mediaExpired = true
+        hard = plan.probes.filter { spec ->
+            Evaluation.isPrimary(spec.part, target, media) &&
+                    first?.probes?.any { it.part == spec.part && it.host == spec.host && !it.verdict.isSuccess } == true
+        }
         publish(Stage.SCREENING)
         val searchEnd = search()
-        val chosen = ranked().filter { score(it) > 0 }.take(MAX_FINALISTS)
+        val chosen = ranked().filter { score(it) > 0 }.take(maxFinalists)
         synchronized(lock) { finalists = chosen }
         if (finalists.isEmpty()) return searchEnd
         return finals() ?: searchEnd
+    }
+
+    /**
+     * Tries every known video server with the control, the failed ones twice. These answers only
+     * choose the set; the control is measured on it again, so its bad luck here is not a handicap.
+     */
+    private suspend fun chooseServers() {
+        if (plan.pool.isEmpty() || budget.requestsLeft < reservedRequests + plan.pool.size * 3) return
+        try {
+            withTimeoutOrNull((remainingMs / 4).coerceAtLeast(1)) {
+                launcher.use(control.command) { port ->
+                    val first = plan.pool.zip(probeAll(plan.pool, port))
+                    val again = first.filterNot { it.second.verdict.isSuccess }.map { it.first }
+                    val second = again.zip(probeAll(again, port))
+                    val opened = first.filter { it.second.verdict.isSuccess }.map { it.first }
+                    val gone = second.filter { it.second.verdict == Verdict.DNS_ERROR }.map { it.first }
+                    val (sometimes, never) = (second - second.filter { it.first in gone }.toSet())
+                        .partition { it.second.verdict.isSuccess }
+                    plan = plan.withServers((never + sometimes).map { it.first }, opened)
+                    servers = ServerCheck(plan.pool.size, opened.size + sometimes.size, gone.size)
+                }
+            }
+        } catch (_: EngineStartException) {
+            // The control run that follows reports it.
+        }
+    }
+
+    private suspend fun probeAll(specs: List<ProbeSpec>, port: Int): List<ProbeResult> {
+        val permits = Semaphore(limits.parallel)
+        return coroutineScope { specs.map { spec -> async { permits.withPermit { client.probe(spec, port) } } }.awaitAll() }
     }
 
     private fun score(candidate: Candidate): Double = Evaluation.primary(statsOf(candidate), target, media).rate
@@ -90,16 +130,25 @@ class AutotuneSession(
         }
         val source = generator ?: return StopReason.VARIANTS_EXHAUSTED
         val quick = mode == SearchMode.QUICK
+        val patience = when {
+            quick -> 2
+            // Something is still closed, so go on until a limit.
+            mode == SearchMode.EXPERIMENTAL && hard.isNotEmpty() -> Int.MAX_VALUE
+            else -> 4
+        }
         var best = primaryAndRest(control)
         var idle = 0
         var round = 0
         while (true) {
             val batch = when (round) {
-                0 -> source.builtIns(if (quick) 5 else 10)
+                0 -> source.builtIns(if (quick) 5 else 10) + source.experiments(if (mode == SearchMode.EXPERIMENTAL) 6 else 2)
                 else -> {
                     val order = (ranked().take(3) + control).filter { score(it) > 0 }
                         .sortedWith(Evaluation.comparator(target, media, ::statsOf))
-                    source.nextRound(order.map { it.id }, if (quick) 3 else 5, if (round == 1) 1 else 2)
+                    // Refine a leader that beats the control, otherwise look further away from it.
+                    val gained = score(order.firstOrNull() ?: control) > score(control)
+                    val bold = if (mode == SearchMode.EXPERIMENTAL) 5 else 3
+                    source.nextRound(order.map { it.id }, if (quick) 4 else 6, if (gained) 2 else bold, if (gained) 0.25 else 0.6)
                 }
             }
             if (batch.isEmpty() && round > 0) return StopReason.VARIANTS_EXHAUSTED
@@ -107,7 +156,7 @@ class AutotuneSession(
             val leader = ranked().firstOrNull()?.let(::primaryAndRest) ?: best
             if (round > 0) {
                 idle = if (leader > best) 0 else idle + 1
-                if (idle >= 2) return StopReason.NO_IMPROVEMENT
+                if (idle >= patience) return StopReason.NO_IMPROVEMENT
             }
             if (leader > best) best = leader
             round++
@@ -122,7 +171,9 @@ class AutotuneSession(
         if (candidates.size >= limits.maxVariants) return StopReason.SEARCH_COMPLETE
         if (budget.requestsLeft < reservedRequests + plan.probes.size) return StopReason.REQUEST_LIMIT
         val done = runs.count { it.complete && it.startError == null }
-        val average = if (done == 0) 0 else runs.filter { it.complete }.sumOf { it.durationMs } / done
+        // Rejected variants are measured in part, so the control shows better what a full run takes.
+        val average = if (done == 0) 0 else
+            maxOf(runs.filter { it.complete }.sumOf { it.durationMs } / done, runs.first().durationMs)
         val reservedTime = (average * finalRuns).coerceIn(limits.maxDurationMs / 5, limits.maxDurationMs * 3 / 5)
         if (remainingMs < reservedTime + average) return StopReason.TIME_LIMIT
         val spent = runs.maxOfOrNull { run -> run.probes.sumOf { it.bytes } } ?: 0
@@ -163,10 +214,10 @@ class AutotuneSession(
         val results = try {
             withTimeoutOrNull(remainingMs.coerceAtLeast(1)) {
                 launcher.use(candidate.command) { port ->
-                    val permits = Semaphore(limits.parallel)
-                    coroutineScope {
-                        probes.map { spec -> async { permits.withPermit { client.probe(spec, port) } } }.awaitAll()
-                    }
+                    val decisive = if (phase == Phase.SCREENING && candidate.id != 0) hard else emptyList()
+                    val opening = probeAll(decisive, port)
+                    if (decisive.isNotEmpty() && opening.none { it.verdict.isSuccess }) opening
+                    else opening + probeAll(probes - decisive.toSet(), port)
                 }
             }
         } catch (e: CancellationException) {
@@ -210,7 +261,7 @@ class AutotuneSession(
     /** Valid at any moment, so partial results survive a stop. */
     fun report(reason: StopReason): SessionReport = synchronized(lock) {
         val complete = finalists.isNotEmpty() && reason !in CUT_SHORT
-        val pool = if (finalists.isEmpty()) ranked().take(MAX_FINALISTS) else {
+        val pool = if (finalists.isEmpty()) ranked().take(maxFinalists) else {
             // Order finalists by repeated measurements when there are any.
             val stats = finalists.associate { candidate ->
                 val finals = byId[candidate.id].orEmpty().filter { it.phase == Phase.FINAL && it.complete }
@@ -244,11 +295,11 @@ class AutotuneSession(
             unstableNetwork = controlRates.size > 1 && controlRates.max() - controlRates.min() >= 0.5,
             requests = budget.requests,
             bodyBytes = budget.bytes,
+            servers = servers,
         )
     }
 
     companion object {
-        const val MAX_FINALISTS = 3
         private val CUT_SHORT = setOf(
             StopReason.CANCELLED, StopReason.NETWORK_CHANGED, StopReason.NETWORK_LOST,
             StopReason.INTERRUPTED, StopReason.FAILED,

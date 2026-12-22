@@ -55,12 +55,15 @@ object Evaluation {
         )
     }
 
-    /** Main measure for the target. Media transfers and mere reachability are two different ratings. */
-    fun primary(stats: Stats, target: Target, media: Boolean): PartStats = when (target) {
-        Target.YOUTUBE, Target.BOTH -> if (media) stats.media else stats.video
-        Target.INSTAGRAM -> stats.instagram
-        Target.CUSTOM -> stats.all
+    fun isPrimary(part: Part, target: Target, media: Boolean): Boolean = when (target) {
+        Target.YOUTUBE, Target.BOTH -> part == if (media) Part.YOUTUBE_MEDIA else Part.YOUTUBE_VIDEO
+        Target.INSTAGRAM -> part.isInstagram
+        Target.CUSTOM -> part != Part.CONTROL
     }
+
+    /** Main measure for the target. Media transfers and mere reachability are two different ratings. */
+    fun primary(stats: Stats, target: Target, media: Boolean): PartStats =
+        stats.sum { isPrimary(it, target, media) }
 
     /** Best first. Latency and speed are compared in steps so that noise does not decide. */
     fun comparator(

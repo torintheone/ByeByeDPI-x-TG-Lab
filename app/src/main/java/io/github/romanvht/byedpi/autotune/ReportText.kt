@@ -57,6 +57,10 @@ internal class ReportText(private val context: Context) {
             Advice.INCOMPLETE -> add(text(R.string.autotune_advice_incomplete_text))
             Advice.INSTAGRAM_WORSE -> add(text(R.string.autotune_advice_instagram_text))
         }
+        report.servers?.let {
+            add(if (it.allOpened) text(R.string.autotune_servers_all, it.opened)
+                else text(R.string.autotune_servers, it.checked, it.opened, it.unresolved))
+        }
         if (report.controlResourceOk == false) add(text(R.string.autotune_control_failed))
         if (report.unstableNetwork) add(text(R.string.autotune_unstable))
         add(text(if (report.mediaConfirmed) R.string.autotune_media_checked else R.string.autotune_only_reachability))
@@ -137,6 +141,7 @@ internal class ReportText(private val context: Context) {
         Origin.BUILT_IN -> text(R.string.autotune_origin_built_in)
         Origin.MUTATION -> text(R.string.autotune_origin_mutation, candidate.parentId ?: 0)
         Origin.COMBINATION -> text(R.string.autotune_origin_combination, candidate.parentId ?: 0)
+        Origin.RANDOM -> text(R.string.autotune_origin_random)
         Origin.READY_MADE -> text(R.string.autotune_origin_saved)
     }
 

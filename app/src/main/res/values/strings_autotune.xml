@@ -18,11 +18,12 @@
     <string name="autotune_mode">Режим</string>
     <string name="autotune_mode_quick">Быстрый</string>
     <string name="autotune_mode_extended">Расширенный</string>
+    <string name="autotune_mode_experimental">Экспериментальный: необычные варианты, до 30 минут</string>
     <string name="autotune_limits">Не больше: вариантов %1$d, минут %2$d, запросов %3$d, загрузки %4$d МиБ. Служебный трафик соединений добавится сверху.</string>
     <string name="autotune_more">Дополнительно</string>
-    <string name="autotune_limit_variants">Вариантов, включая текущую стратегию (3–60)</string>
-    <string name="autotune_limit_minutes">Минут (1–20)</string>
-    <string name="autotune_limit_requests">Запросов (40–800)</string>
+    <string name="autotune_limit_variants">Вариантов, включая текущую стратегию (3–150)</string>
+    <string name="autotune_limit_minutes">Минут (1–60)</string>
+    <string name="autotune_limit_requests">Запросов (40–3000)</string>
     <string name="autotune_limit_traffic">Загрузка, МиБ (1–200)</string>
     <string name="autotune_media_url">Прямая ссылка на видео- или аудиофайл YouTube (необязательно)</string>
     <string name="autotune_media_hint">https://…googlevideo.com/videoplayback?…</string>
@@ -67,6 +68,8 @@
     <string name="autotune_advice_incomplete">Проверка неполная</string>
     <string name="autotune_advice_instagram">YouTube лучше, но Instagram хуже</string>
     <string name="autotune_advice_no_gain_text">Стабильного улучшения не найдено.</string>
+    <string name="autotune_servers">Видеосерверов проверено: %1$d. Исходная стратегия открыла %2$d, не существуют больше %3$d. Сравнение идёт прежде всего на неоткрытых.</string>
+    <string name="autotune_servers_all">Исходная стратегия открыла все доступные видеосерверы (%1$d), поэтому обогнать её по доступности нельзя. Если ролики тормозят, сравните варианты на роликах вручную или укажите прямую ссылку на медиафайл в дополнительных настройках.</string>
     <string name="autotune_advice_not_reproduced_text">При повторных измерениях результат менялся. Текущая стратегия надёжнее.</string>
     <string name="autotune_advice_incomplete_text">Данных для честного сравнения не хватило. Варианты ниже предварительные.</string>
     <string name="autotune_advice_instagram_text">Как общий профиль этот вариант не рекомендуется.</string>
@@ -134,6 +137,7 @@
     <string name="autotune_origin_built_in">встроенный вариант</string>
     <string name="autotune_origin_mutation">изменён вариант %1$d</string>
     <string name="autotune_origin_combination">сочетание с вариантом %1$d</string>
+    <string name="autotune_origin_random">собран заново из случайных приёмов</string>
     <string name="autotune_origin_saved">сохранённая стратегия</string>
     <string name="autotune_details_changes">Изменения: %1$s</string>
     <string name="autotune_details_gained">Стали доступны: %1$s</string>

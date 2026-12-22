@@ -89,6 +89,9 @@ class StrategyGenerator(
     private val originalChain: List<Group>? = original?.let(::changeable)
     private val pool: List<List<Group>> = diversify(pool.mapNotNull(::changeable))
     private var poolIndex = 0
+    /** Names for fake packets. The engine replaces every `?` with a random letter. */
+    private val fakeNames = (this.pool.flatten().flatMap { it.args }.filter { it.key == 'n' }.mapNotNull { it.value } +
+            listOf("www.google.com", "ya.ru", "vk.com", "??????.com")).distinct()
 
     /** Prevents the unchanged control from being generated again. */
     fun markSeen(strategy: Strategy) {
@@ -101,20 +104,29 @@ class StrategyGenerator(
         }
     }
 
+    /** Strategies that do not come from the list or from the original. */
+    fun experiments(count: Int): List<Generated> = buildList {
+        var attempts = 0
+        while (size < count && attempts++ < count * 20) add(register(randomChain(), Origin.RANDOM, null, emptyList()) ?: continue)
+    }
+
     /**
-     * [parents] are candidate ids, best first; 0 is the control. About one in five results is
-     * independent of them, so that the search is not locked around an early leader.
+     * [parents] are candidate ids, best first; 0 is the control. The share [explore] of the
+     * results is far from them, so that the search is not locked around an early leader.
      */
-    fun nextRound(parents: List<Int>, count: Int, maxChanges: Int): List<Generated> {
+    fun nextRound(parents: List<Int>, count: Int, maxChanges: Int, explore: Double = 0.2): List<Generated> {
         val result = mutableListOf<Generated>()
         val sources = parents.mapNotNull { id -> chainOf(id)?.let { id to it } }
         var attempts = 0
         while (result.size < count && attempts++ < count * 40) {
-            val fresh = sources.isEmpty() || (result.size % 5 == 4)
-            if (fresh) {
-                val next = builtIns(1).firstOrNull() ?: if (sources.isEmpty()) null else combine(sources)
+            if (sources.isEmpty() || random.nextDouble() < explore) {
+                val next = when (random.nextInt(if (sources.isEmpty()) 2 else 4)) {
+                    0 -> builtIns(1).firstOrNull()
+                    1 -> experiments(1).firstOrNull()
+                    2 -> combine(sources)
+                    else -> splice(sources)
+                }
                 if (next != null) result += next
-                else if (sources.isEmpty()) break
                 continue
             }
             // Better parents get more children.
@@ -141,6 +153,67 @@ class StrategyGenerator(
         val extra = second[random.nextInt(second.size)]
         val trigger = listOf("t", "s", "t,r,s")[random.nextInt(3)]
         return register(first.take(3) + Group(trigger, extra.args), Origin.COMBINATION, id, listOf("+ -A$trigger"))
+    }
+
+    /** The beginning of one group continued with the end of another. */
+    private fun splice(sources: List<Pair<Int, List<Group>>>): Generated? {
+        val (id, first) = sources[random.nextInt(sources.size)]
+        val other = (pool.randomOrNull(random) ?: return null).random(random).args
+        val index = random.nextInt(first.size)
+        val own = first[index].args
+        val head = own.take(1 + random.nextInt(own.size))
+        val tail = other.drop(random.nextInt(other.size)).filter { arg -> arg.key in REPEATABLE || head.none { it.key == arg.key } }
+        val chain = first.toMutableList().also { it[index] = first[index].copy(args = head + tail) }
+        return register(chain, Origin.COMBINATION, id, listOf("+ " + tail.joinToString(" ") { it.token }))
+    }
+
+    private fun randomChain(): List<Group> {
+        val size = listOf(1, 1, 1, 2, 2, 3).random(random)
+        return List(size) { index -> Group(if (index == 0) null else TRIGGERS.random(random), randomGroup()) }
+    }
+
+    /** Each kind follows a different idea, so that the results do not all look like noise. */
+    private fun randomGroup(): List<Arg> = buildList {
+        fun chance(percent: Int) = random.nextInt(100) < percent
+        fun anchor() = ANCHORS.random(random)
+        when (random.nextInt(5)) {
+            0 -> { // a ladder of splits through the server name
+                var position = 1
+                repeat(3 + random.nextInt(8)) {
+                    add(Arg("sd".random(random), "$position${if (it == 0) "" else "+s"}"))
+                    position += 1 + random.nextInt(6)
+                }
+                if (chance(40)) add(Arg('r', "${1 + random.nextInt(5)}+s"))
+            }
+            1 -> { // fake packets
+                if (chance(70)) add(Arg('n', fakeNames.random(random)))
+                if (chance(70)) add(Arg('Q', "r"))
+                repeat(random.nextInt(3)) { add(Arg("sdo".random(random), "${1 + random.nextInt(8)}${anchor()}")) }
+                add(Arg('f', "${listOf(-1, -1, 1, 2, 6, -30, -200, 64).random(random)}${listOf("", "", "+s", "+nme").random(random)}"))
+                if (chance(60)) add(Arg('t', (2 + random.nextInt(11)).toString())) else add(Arg('S'))
+                if (chance(25)) add(Arg('O', "${1 + random.nextInt(8)}"))
+                if (chance(35)) add(Arg('r', "1+s"))
+            }
+            2 -> { // out-of-band data
+                repeat(1 + random.nextInt(3)) { add(Arg("oq".random(random), "${1 + random.nextInt(25)}${anchor()}")) }
+                if (chance(50)) add(Arg("sd".random(random), "${1 + random.nextInt(8)}+s"))
+                if (chance(30)) add(Arg('e', ('a' + random.nextInt(26)).toString()))
+                if (chance(50)) add(Arg('r', "${listOf(1, 3, 5, -5).random(random)}${listOf("+s", "+se", "+sm").random(random)}"))
+            }
+            3 -> { // several TLS records
+                var position = 1
+                repeat(1 + random.nextInt(4)) {
+                    add(Arg('r', "$position+s"))
+                    position += 1 + random.nextInt(8)
+                }
+                repeat(random.nextInt(4)) { add(Arg("sdoq".random(random), "${1 + random.nextInt(12)}${anchor()}")) }
+                if (chance(25)) add(Arg('m', (1 + random.nextInt(4)).toString()))
+            }
+            else -> repeat(2 + random.nextInt(6)) { // anything
+                val repeats = if (chance(20)) ":${2 + random.nextInt(8)}" else ""
+                add(Arg("sdoqr".random(random), "${1 + random.nextInt(40)}$repeats${anchor()}"))
+            }
+        }
     }
 
     private fun register(chain: List<Group>, origin: Origin, parent: Int?, changes: List<String>): Generated? {
@@ -209,7 +282,7 @@ class StrategyGenerator(
         val positioned = args.indices.filter { args[it].key in PARTS || args[it].key == 'r' }
         val hasFake = args.any { it.key == 'f' }
 
-        return when (random.nextInt(11)) {
+        return when (random.nextInt(15)) {
             0, 1 -> { // offset
                 val index = positioned.randomOrNull(random) ?: return null
                 val offset = Offset.parse(args[index].value!!) ?: return null
@@ -255,6 +328,26 @@ class StrategyGenerator(
                 val index = args.indexOfFirst { it.key == option.key }
                 if (index < 0) add(args.size, option) else remove(index)
             }
+            10 -> { // a long jump
+                val index = positioned.randomOrNull(random) ?: return null
+                val offset = Offset.parse(args[index].value!!) ?: return null
+                replace(index, args[index].copy(value = offset.copy(position = LONG_SHIFTS.random(random)).toString()))
+            }
+            11 -> { // name in fake packets
+                if (!hasFake) return null
+                val name = Arg('n', fakeNames.random(random))
+                val index = args.indexOfFirst { it.key == 'n' }
+                if (index < 0) add(0, name) else replace(index, name)
+            }
+            12 -> // start or stop sending fake packets
+                if (hasFake) remove(args.indexOfFirst { it.key == 'f' }).takeIf { args.size > 1 }
+                else done(args + Arg('f', "-1") + Arg('t', (3 + random.nextInt(8)).toString()), "+ -f-1")
+            13 -> { // reversed order of operations
+                if (parts.size < 2) return null
+                val reversed = args.toMutableList()
+                parts.zip(parts.reversed()).forEach { (to, from) -> reversed[to] = args[from] }
+                if (reversed == args) null else done(reversed, "↔")
+            }
             else -> { // when to switch to this group
                 val trigger = group.trigger ?: return null
                 val next = listOf("t", "s", "t,s", "t,r,s").random(random)
@@ -280,6 +373,10 @@ class StrategyGenerator(
         /** Allow list: everything else is dropped from generated groups. */
         const val GENERATED = "sdoqfrtnQSMmeaOR"
         val SHIFTS = listOf(-5, -3, -2, -1, 1, 2, 3, 5)
-        val ANCHORS = listOf("", "+s", "+sm", "+h")
+        val LONG_SHIFTS = listOf(-200, -50, -20, -10, -1, 10, 15, 25, 40, 64, 100, 200)
+        val ANCHORS = listOf("", "+s", "+s", "+sm", "+se", "+h")
+        val TRIGGERS = listOf("t", "t,s", "t,r,s")
+        /** Every other option counts once in a group. */
+        const val REPEATABLE = "sdoqfr"
     }
 }

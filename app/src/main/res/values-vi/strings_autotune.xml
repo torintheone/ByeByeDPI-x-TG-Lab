@@ -18,11 +18,12 @@
     <string name="autotune_mode">Mode</string>
     <string name="autotune_mode_quick">Quick</string>
     <string name="autotune_mode_extended">Extended</string>
+    <string name="autotune_mode_experimental">Experimental: unusual variants, up to 30 minutes</string>
     <string name="autotune_limits">At most: %1$d variants, %2$d min, %3$d requests, %4$d MiB of downloads. Connection overhead comes on top.</string>
     <string name="autotune_more">More options</string>
-    <string name="autotune_limit_variants">Variants, including the current strategy (3–60)</string>
-    <string name="autotune_limit_minutes">Minutes (1–20)</string>
-    <string name="autotune_limit_requests">Requests (40–800)</string>
+    <string name="autotune_limit_variants">Variants, including the current strategy (3–150)</string>
+    <string name="autotune_limit_minutes">Minutes (1–60)</string>
+    <string name="autotune_limit_requests">Requests (40–3000)</string>
     <string name="autotune_limit_traffic">Downloads, MiB (1–200)</string>
     <string name="autotune_media_url">Direct link to a YouTube video or audio file (optional)</string>
     <string name="autotune_media_hint">https://…googlevideo.com/videoplayback?…</string>
@@ -67,6 +68,8 @@
     <string name="autotune_advice_incomplete">The test is incomplete</string>
     <string name="autotune_advice_instagram">YouTube is better, Instagram is worse</string>
     <string name="autotune_advice_no_gain_text">No stable improvement was found.</string>
+    <string name="autotune_servers">Video servers checked: %1$d. The original strategy opened %2$d, and %3$d no longer exist. The comparison focuses on those that stayed closed.</string>
+    <string name="autotune_servers_all">The original strategy opened every available video server (%1$d), so nothing can beat it on reachability. If videos are slow, compare the variants on real videos, or add a direct media link in the additional settings.</string>
     <string name="autotune_advice_not_reproduced_text">Results changed between repeated measurements. The current strategy is the safer choice.</string>
     <string name="autotune_advice_incomplete_text">There was not enough data for a fair comparison. The variants below are preliminary.</string>
     <string name="autotune_advice_instagram_text">This variant is not recommended as a common profile.</string>
@@ -134,6 +137,7 @@
     <string name="autotune_origin_built_in">built-in variant</string>
     <string name="autotune_origin_mutation">changed variant %1$d</string>
     <string name="autotune_origin_combination">combined with variant %1$d</string>
+    <string name="autotune_origin_random">built from random techniques</string>
     <string name="autotune_origin_saved">saved strategy</string>
     <string name="autotune_details_changes">Changes: %1$s</string>
     <string name="autotune_details_gained">Now reachable: %1$s</string>

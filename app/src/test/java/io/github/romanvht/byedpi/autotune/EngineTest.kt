@@ -28,8 +28,8 @@ class EngineTest {
             val original = parsed(command)
             for (composer in listOf(CommandComposer.separate(emptyList(), original), CommandComposer.isolated(emptyList(), original))) {
                 val generator = StrategyGenerator(99, composer, original, builtInStrategies())
-                val made = generator.builtIns(60) + (1..8).flatMap { generator.nextRound((0..60 step it * 3).toList(), 25, 2) }
-                assertTrue(made.size > 200)
+                val made = generator.builtIns(60) + generator.experiments(400) + (1..8).flatMap { generator.nextRound((0..60 step it * 3).toList(), 25, 2) }
+                assertTrue(made.size > 600)
                 val rejected = made.filterNot { accepts(it.strategy) }.map { it.candidate.command }
                 assertTrue(rejected.joinToString("\n"), rejected.isEmpty())
             }
