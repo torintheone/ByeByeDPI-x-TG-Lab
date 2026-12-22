@@ -5,6 +5,8 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.os.Build
 import android.view.View
+import android.view.ViewGroup
+import android.widget.TextView
 import androidx.core.content.edit
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -79,7 +81,7 @@ class AutotuneFlowTest {
         Thread.sleep(700)
         val folder = File(context.getExternalFilesDir(null), "screenshots").also { it.mkdirs() }
         val image = instrumentation.uiAutomation.takeScreenshot() ?: return
-        File(folder, "$name.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 90, it) }
+        File(folder, "$name${InstrumentationRegistry.getArguments().getString("look").orEmpty()}.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 90, it) }
     }
 
     @Test
@@ -94,6 +96,10 @@ class AutotuneFlowTest {
                         assertTrue(view.isShown && view.isClickable && view.isFocusable)
                         assertTrue("${view.width}x${view.height}", view.width >= minimum && view.height >= minimum)
                         assertFalse(view.contentDescription.isNullOrBlank())
+                        assertTrue("height ${view.height}", view.height <= minimum * 3)
+                        val label = (0 until (view as ViewGroup).childCount).map(view::getChildAt).filterIsInstance<TextView>().single()
+                        assertEquals(label.text.toString(), 1, label.lineCount)
+                        assertEquals(label.text.length, label.layout.getLineEnd(0))
                     }
                     assertEquals(left.width.toFloat(), right.width.toFloat(), 2f)
                 }

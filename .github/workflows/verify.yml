@@ -31,6 +31,9 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          # Without a cache the parallel jobs run into the request limit of Maven Central.
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
       - name: Build the engine for this computer
         run: |
           cp -r app/src/main/cpp/byedpi "$RUNNER_TEMP/engine"
@@ -73,6 +76,9 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          # Without a cache the parallel jobs run into the request limit of Maven Central.
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

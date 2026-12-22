@@ -254,6 +254,9 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:baselineAligned="false"
+                            android:divider="@drawable/divider_half_button"
+                            android:dividerPadding="8dp"
+                            android:showDividers="middle"
                             android:orientation="horizontal">
 
                             <LinearLayout
@@ -268,7 +271,7 @@
                                 android:contentDescription="@string/title_test"
                                 android:gravity="center"
                                 android:orientation="vertical"
-                                android:paddingHorizontal="4dp"
+                                android:paddingHorizontal="2dp"
                                 android:paddingVertical="8dp"
                                 tools:ignore="UseCompoundDrawables">
 
@@ -281,20 +284,18 @@
 
                                 <TextView
                                     android:layout_width="match_parent"
-                                    android:layout_height="wrap_content"
+                                    android:layout_height="22sp"
                                     android:layout_marginTop="2dp"
                                     android:gravity="center"
+                                    android:maxLines="1"
                                     android:text="@string/main_btn_test"
                                     android:textColor="?android:textColorPrimary"
-                                    android:textSize="13sp" />
+                                    android:textSize="13sp"
+                                    app:autoSizeMaxTextSize="13sp"
+                                    app:autoSizeMinTextSize="8sp"
+                                    app:autoSizeTextType="uniform" />
 
                             </LinearLayout>
-
-                            <View
-                                android:layout_width="1dp"
-                                android:layout_height="match_parent"
-                                android:layout_marginVertical="8dp"
-                                android:background="?android:attr/listDivider" />
 
                             <LinearLayout
                                 android:id="@+id/autotune_button"
@@ -308,7 +309,7 @@
                                 android:contentDescription="@string/autotune_title"
                                 android:gravity="center"
                                 android:orientation="vertical"
-                                android:paddingHorizontal="4dp"
+                                android:paddingHorizontal="2dp"
                                 android:paddingVertical="8dp"
                                 tools:ignore="UseCompoundDrawables">
 
@@ -321,12 +322,16 @@
 
                                 <TextView
                                     android:layout_width="match_parent"
-                                    android:layout_height="wrap_content"
+                                    android:layout_height="22sp"
                                     android:layout_marginTop="2dp"
                                     android:gravity="center"
+                                    android:maxLines="1"
                                     android:text="@string/main_btn_generator"
                                     android:textColor="?android:textColorPrimary"
-                                    android:textSize="13sp" />
+                                    android:textSize="13sp"
+                                    app:autoSizeMaxTextSize="13sp"
+                                    app:autoSizeMinTextSize="8sp"
+                                    app:autoSizeTextType="uniform" />
 
                             </LinearLayout>
 

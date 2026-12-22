@@ -193,7 +193,7 @@ class AutotuneSession(
 
     private fun publish(next: Stage = stage) {
         stage = next
-        val leader = ranked().firstOrNull()
+        val leader = ranked().firstOrNull()?.takeIf { score(it) > 0 }
         onProgress(SessionProgress(
             stage = stage,
             tested = byId.size,
