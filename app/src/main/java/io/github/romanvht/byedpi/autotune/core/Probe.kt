@@ -21,10 +21,15 @@ import java.net.URI
 import java.security.cert.CertificateException
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.SSLException
 import javax.net.ssl.SSLSocket
+import kotlin.concurrent.thread
 
 /** Shared by all probes of a session. Limits hold even without Content-Length or when Range is ignored. */
 class Budget(private val maxRequests: Int, private val maxBytes: Long) {
@@ -68,16 +73,31 @@ class AddressBook(
     private val lookup: (String) -> List<InetAddress>,
 ) {
     private val known = ConcurrentHashMap<String, List<InetAddress>>()
+    private val running = HashMap<String, FutureTask<List<InetAddress>>>()
 
-    private fun all(host: String): List<InetAddress> = known[host] ?: try {
-        lookup(host).also { if (it.isNotEmpty()) known[host] = it }
-    } catch (_: IOException) {
-        emptyList()
+    /**
+     * The system may take half a minute to give up on a name and cannot be interrupted. So the
+     * question gets its own thread, and one that is still open is waited for again, not repeated.
+     */
+    private fun ask(host: String, timeoutMs: Long): List<InetAddress> {
+        val task = synchronized(running) {
+            running.getOrPut(host) { FutureTask { lookup(host) }.also { thread(isDaemon = true, name = "dns") { it.run() } } }
+        }
+        val found = try {
+            task.get(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (_: TimeoutException) {
+            return emptyList()
+        } catch (_: ExecutionException) {
+            emptyList()
+        }
+        if (found.isNotEmpty()) known[host] = found
+        synchronized(running) { if (running[host] === task) running.remove(host) }
+        return found
     }
 
-    /** [ipv6] is null for the usual choice of an app. */
-    fun find(host: String, ipv6: Boolean?): InetAddress? {
-        val list = all(host)
+    /** [ipv6] is null for the usual choice of an app. Blocks for up to [timeoutMs] on a new name. */
+    fun find(host: String, ipv6: Boolean?, timeoutMs: Int): InetAddress? {
+        val list = known[host] ?: ask(host, timeoutMs.toLong())
         val six = list.firstOrNull { it is Inet6Address }
         val four = list.firstOrNull { it is Inet4Address }
         return when (ipv6) {
@@ -87,8 +107,14 @@ class AddressBook(
         }
     }
 
-    /** Names may have IPv6 addresses that this network cannot reach. The system puts those last. */
-    fun hasIpv6(host: String): Boolean = all(host).firstOrNull() is Inet6Address
+    /** An earlier [find] succeeded. */
+    fun isKnown(host: String): Boolean = known.containsKey(host)
+
+    /**
+     * For a known name. Names may have IPv6 addresses that this network cannot reach. The system
+     * puts those last.
+     */
+    fun hasIpv6(host: String): Boolean = known[host]?.firstOrNull() is Inet6Address
 }
 
 fun interface TlsConnector {
@@ -193,7 +219,7 @@ class ProbeClient(
     }
 
     private fun askQuic(spec: ProbeSpec, proxyPort: Int, connection: Connection, state: State): Verdict {
-        val address = addresses?.find(spec.host, spec.ipv6) ?: return Verdict.DNS_ERROR
+        val address = addresses?.find(spec.host, spec.ipv6, timeoutMs) ?: return Verdict.DNS_ERROR
         state.address = address.hostAddress.orEmpty()
         if (!budget.takeRequest()) return Verdict.BUDGET_EXCEEDED
         val started = System.nanoTime()
@@ -217,7 +243,7 @@ class ProbeClient(
         var url = spec.url
         repeat(MAX_REDIRECTS + 1) {
             val target = parseHttps(url) ?: return Verdict.BAD_REDIRECT
-            val address = addresses?.let { it.find(target.host, spec.ipv6) ?: return Verdict.DNS_ERROR }
+            val address = addresses?.let { it.find(target.host, spec.ipv6, timeoutMs) ?: return Verdict.DNS_ERROR }
             state.address = address?.hostAddress.orEmpty()
             if (!budget.takeRequest()) return Verdict.BUDGET_EXCEEDED
             val started = System.nanoTime()

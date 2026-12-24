@@ -13,7 +13,10 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.UnknownHostException
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 /** Large downloads, other Google servers and QUIC. */
@@ -34,6 +37,28 @@ class ExtrasTest {
         assertEquals("1f369613dd76d5467730efcbe3b1a22d", hex(keys.key))
         assertEquals("fa044b2f42a3fd3b46fb255c", hex(keys.iv))
         assertEquals("9f50449e04a0e810283a1e9933adedd2", hex(keys.hp))
+    }
+
+    /** The system can take half a minute to give up on a name. */
+    @Test
+    fun slowNameServersDoNotHoldTheSearch() {
+        val asked = AtomicInteger()
+        val answer = CountDownLatch(1)
+        val address = InetAddress.getByName("10.0.0.1")
+        val book = AddressBook(true) { asked.incrementAndGet(); answer.await(); listOf(address) }
+        val client = ProbeClient(TestNet.tls, Budget(10, 1000), 300, addresses = book)
+        val begin = System.nanoTime()
+        val result = runBlocking { client.probe(ProbeSpec(Part.YOUTUBE_VIDEO, "https://video.example.com/", Expect.AVAILABILITY, 0), 1) }
+        assertEquals(Verdict.DNS_ERROR, result.verdict)
+        assertTrue(System.nanoTime() - begin < 3_000_000_000)
+        assertFalse(book.isKnown("video.example.com"))
+        answer.countDown()
+        assertEquals(address, book.find("video.example.com", null, 5_000))
+        assertEquals("a late answer is used, not asked for again", 1, asked.get())
+        // A failure is asked for again.
+        val failing = AddressBook(true) { if (asked.incrementAndGet() == 2) throw UnknownHostException(it) else listOf(address) }
+        assertNull(failing.find("video.example.com", null, 5_000))
+        assertEquals(address, failing.find("video.example.com", null, 5_000))
     }
 
     @Test
@@ -72,12 +97,12 @@ class ExtrasTest {
         val four = InetAddress.getByName("10.0.0.1")
         val six = InetAddress.getByName("2001:db8::1")
         val broken = AddressBook(true) { listOf(four, six) }
-        assertEquals(four, broken.find("a.b", null))
+        assertEquals(four, broken.find("a.b", null, 1000))
         assertFalse(broken.hasIpv6("a.b"))
         val working = AddressBook(true) { listOf(six, four) }
-        assertEquals(six, working.find("a.b", null))
+        assertEquals(six, working.find("a.b", null, 1000))
         assertTrue(working.hasIpv6("a.b"))
-        assertEquals(four, AddressBook(false) { listOf(six, four) }.find("a.b", null))
+        assertEquals(four, AddressBook(false) { listOf(six, four) }.find("a.b", null, 1000))
     }
 
     // ---- Whole sessions with a simulated engine ----

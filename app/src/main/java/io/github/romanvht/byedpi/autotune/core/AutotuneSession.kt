@@ -100,6 +100,7 @@ class AutotuneSession(
             Evaluation.isPrimary(spec.part, target, media) &&
                     first?.probes?.any { it.part == spec.part && it.host == spec.host && !it.verdict.isSuccess } == true
         }
+        publish()
         if (extras != null) prepareLarge(extras)
         publish(Stage.SCREENING)
         val searchEnd = search()
@@ -223,7 +224,7 @@ class AutotuneSession(
     /** Returns null when the strategy already does as well as every variant. */
     private suspend fun chooseQuic(strategy: Strategy): List<Arg>? {
         val hosts = (plan.pool + plan.probes.filter { it.part == Part.YOUTUBE_VIDEO }).map { it.host }.distinct()
-            .filter { addresses?.find(it, null) != null }.take(QUIC_SERVERS)
+            .filter { addresses?.isKnown(it) == true }.take(QUIC_SERVERS)
         if (hosts.isEmpty()) return null
         val specs = hosts.map { ProbeSpec(Part.YOUTUBE_QUIC, "https://$it/", Expect.QUIC, 0) }
         suspend fun opened(command: Strategy): List<ProbeSpec>? {

@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -168,7 +169,8 @@ class AutotuneFlowTest {
     fun stoppingInTheMiddleRestoresConnection() = runBlocking {
         assertTrue(ServiceManager.waitStart(context, Mode.Proxy))
         start(form())
-        withTimeout(60_000) { AutotuneService.state.first { it.progress.tested >= 1 } }
+        val tested = withTimeoutOrNull(60_000) { AutotuneService.state.first { it.progress.tested >= 1 } }
+        assertNotNull(AutotuneService.state.value.toString(), tested)
         onMain { AutotuneService.stop() }
         withTimeout(15_000) { AutotuneService.awaitStopped() }
         assertEquals(StopReason.CANCELLED, AutotuneService.state.value.report!!.stopReason)
