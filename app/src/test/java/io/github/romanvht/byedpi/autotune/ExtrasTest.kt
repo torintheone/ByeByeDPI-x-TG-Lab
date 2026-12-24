@@ -87,7 +87,7 @@ class ExtrasTest {
         override suspend fun <T> use(command: String, block: suspend (port: Int) -> T): T {
             active = command
             net.refused.clear()
-            if ("-Ctcp://10.0.0.1:443" !in command) net.refused += listOf("v3.example.com", "v4.example.com")
+            if (!openAddress.containsMatchIn(command)) net.refused += listOf("v3.example.com", "v4.example.com")
             return block(net.socksPort)
         }
     }
@@ -98,6 +98,9 @@ class ExtrasTest {
             StrategyGenerator(5, CommandComposer.separate(emptyList(), original), original, builtInStrategies()).also { it.markSeen(original) },
             false, emptyList(), launcher, TestNet.tls, { System.nanoTime() / 1_000_000 }, addresses = book, read = ::parsed)
     }
+
+    /** v1 and v2 are open; whichever answers faster becomes the other address. */
+    private val openAddress = Regex("-Ctcp://10\\.0\\.0\\.[12]:443")
 
     private fun serveLargeFile(good: () -> Boolean) {
         net.replies["www.example.com"] = TestNet.Reply { request, out, _ ->
@@ -147,7 +150,7 @@ class ExtrasTest {
         val report = session.report(session.run())
         val chosen = report.candidates.single { it.id == report.recommendation.candidateId }
         assertEquals(Origin.ADDON, chosen.origin)
-        assertTrue(chosen.command, "-At -G1.5 -Kt -H:googlevideo.com -Ctcp://10.0.0.1:443" in chosen.command)
+        assertTrue(chosen.command, "-At -G1.5 -Kt -H:googlevideo.com -Ctcp://10.0.0." in chosen.command)
         assertEquals(PartStats(12, 12), Evaluation.stats(report.runs.filter { it.candidateId == chosen.id && it.phase == Phase.FINAL }).video)
         assertNull(report.ip)
     }
