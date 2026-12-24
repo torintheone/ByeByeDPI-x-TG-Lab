@@ -1,0 +1,109 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <array name="languages">
+        <item name="system">Автоматически</item>
+        <item name="ru">Русский</item>
+    </array>
+    <array name="languages_entries">
+        <item name="system">system</item>
+        <item name="ru">ru</item>
+    </array>
+
+    <array name="themes">
+        <item name="system">Системная</item>
+        <item name="light">Светлая</item>
+        <item name="dark">Темная</item>
+    </array>
+    <array name="themes_entries">
+        <item name="system">system</item>
+        <item name="light">light</item>
+        <item name="dark">dark</item>
+    </array>
+
+    <array name="byedpi_modes">
+        <item name="vpn">VPN</item>
+        <item name="proxy">Proxy</item>
+    </array>
+    <array name="byedpi_modes_entries">
+        <item name="vpn">vpn</item>
+        <item name="proxy">proxy</item>
+    </array>
+
+    <array name="byedpi_desync_methods">
+        <item name="none">None</item>
+        <item name="split">Split</item>
+        <item name="disorder">Disorder</item>
+        <item name="fake">Fake</item>
+        <item name="oob">Out-of-band</item>
+        <item name="oob">Disordered out-of-band</item>
+    </array>
+    <array name="byedpi_desync_methods_entries">
+        <item name="none">none</item>
+        <item name="split">split</item>
+        <item name="disorder">disorder</item>
+        <item name="fake">fake</item>
+        <item name="oob">oob</item>
+        <item name="oob">disoob</item>
+    </array>
+
+    <array name="byedpi_hosts_modes">
+        <item name="disable">Нет</item>
+        <item name="blacklist">Черный список</item>
+        <item name="whitelist">Белый список</item>
+    </array>
+    <array name="byedpi_hosts_modes_entries">
+        <item name="disable">disable</item>
+        <item name="blacklist">blacklist</item>
+        <item name="whitelist">whitelist</item>
+    </array>
+
+    <array name="applist_types">
+        <item name="disable">Нет</item>
+        <item name="blacklist">Черный список</item>
+        <item name="whitelist">Белый список</item>
+    </array>
+    <array name="applist_types_entries">
+        <item name="disable">disable</item>
+        <item name="blacklist">blacklist</item>
+        <item name="whitelist">whitelist</item>
+    </array>
+
+    <string-array name="tg_ws_pool_sizes">
+        <item>2</item>
+        <item>4</item>
+        <item>6</item>
+        <item>8</item>
+    </string-array>
+    <string-array name="tg_ws_pool_size_values">
+        <item>2</item>
+        <item>4</item>
+        <item>6</item>
+        <item>8</item>
+    </string-array>
+
+    <string-array name="tg_ws_buffer_sizes">
+        <item>64 KB</item>
+        <item>128 KB</item>
+        <item>256 KB</item>
+        <item>512 KB</item>
+        <item>1 MB</item>
+    </string-array>
+    <string-array name="tg_ws_buffer_size_values">
+        <item>64</item>
+        <item>128</item>
+        <item>256</item>
+        <item>512</item>
+        <item>1024</item>
+    </string-array>
+
+    <array name="quick_tile_modes">
+        <item name="bbd">ByeDPI</item>
+        <item name="tgws">TG WS прокси</item>
+        <item name="both">ByeDPI + TG WS</item>
+    </array>
+    <array name="quick_tile_modes_entries">
+        <item name="bbd">bbd</item>
+        <item name="tgws">tgws</item>
+        <item name="both">both</item>
+    </array>
+</resources>
