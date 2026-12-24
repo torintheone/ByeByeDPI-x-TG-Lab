@@ -36,7 +36,7 @@ jobs:
           cache-read-only: ${{ github.event_name == 'pull_request' }}
       - name: Build the engine for this computer
         run: |
-          cp -r app/src/main/cpp/byedpi "$RUNNER_TEMP/engine"
+          bash scripts/patch-engine.sh "$RUNNER_TEMP/engine"
           make -C "$RUNNER_TEMP/engine"
       - name: Unit tests
         run: ./gradlew testDebugUnitTest -Dciadpi="$RUNNER_TEMP/engine/ciadpi"

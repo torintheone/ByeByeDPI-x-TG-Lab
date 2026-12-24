@@ -58,10 +58,7 @@ class CommandComposer private constructor(
          */
         fun splitOwn(original: Strategy): Pair<List<Group>, List<Group>> {
             val own = original.groups.takeWhile { group ->
-                val hosts = group.hostValues().flatMap { it.removePrefix(":").split(' ', '\n') }.filter { it.isNotBlank() }
-                hosts.isNotEmpty() && hosts.all(ServiceDomains::isYoutube) &&
-                        group.args.any { it.key == 'K' && it.value == "t" } &&
-                        group.args.none { it.key in CommandSyntax.GLOBAL }
+                CommandSyntax.isYoutubeOnly(group) && group.args.none { it.key in CommandSyntax.GLOBAL }
             }
             return own to original.groups.drop(own.size)
         }
@@ -231,6 +228,7 @@ class StrategyGenerator(
         val own = CommandComposer.splitOwn(strategy).first
         val source = own.ifEmpty { strategy.groups }
         val groups = source.mapNotNull { group ->
+            if (group.args.any { it.key == 'C' }) return@mapNotNull null
             if (own.isEmpty() && group.args.any { it.key in "HjV" }) return@mapNotNull null
             if (group.args.any { it.key == 'K' && 't' !in it.value.orEmpty() }) return@mapNotNull null
             val args = group.args.filter { it.key in GENERATED }

@@ -187,6 +187,10 @@ class AutotuneService : Service() {
                     sessionId, plan.form.target, plan.form.mode, plan.seed, plan.form.limits, plan.probes,
                     plan.controlCommand, plan.generator, plan.isolated, plan.readyMade,
                     launcher, tls, SystemClock::elapsedRealtime, ::publish,
+                    // A client of the proxy sends names, and the engine then prefers IPv6. Apps in the tunnel choose themselves.
+                    AddressBook(mode == Mode.Proxy || preferences.getBoolean("ipv6_enable", false)) { InetAddress.getAllByName(it).toList() },
+                    { (CommandSyntax.parse(it, ::shellSplit) as? ParseResult.Ok)?.run { AutotunePlanner.withEndpoint(this) } },
+                    { CommandValidator.accepts(AutotunePlanner.expandLists(this, it)) },
                 )
                 session = current
                 reason = coroutineScope {
@@ -399,4 +403,4 @@ class AutotuneService : Service() {
 }
 
 private const val HOST = "127.0.0.1"
-internal const val ENGINE_VERSION = "ByeDPI 0.17.3 (ba53229)"
+internal const val ENGINE_VERSION = "ByeDPI 0.17.3 (ba53229) + TG Lab"

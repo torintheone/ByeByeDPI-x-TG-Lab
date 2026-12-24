@@ -1,0 +1,243 @@
+--- a/conev.h
++++ b/conev.h
+@@ -89,6 +89,7 @@
+     uint64_t dp_mask;
+     int detect;
+     bool mark; //
++    bool wait_reply;
+     int to_count; 
+     
+     int tls_rec_size;
+--- a/desync.c
++++ b/desync.c
+@@ -703,6 +703,45 @@
+ }
+ 
+ 
++#define QUIC_MIN_SIZE 1200
++#define QUIC_PAD_LIMIT 1300
++#define QUIC_MAX_CID 20
++
++static bool is_quic_initial(const char *buffer, ssize_t n)
++{
++    static const char v1[4] = { 0, 0, 0, 1 };
++    return n >= QUIC_MIN_SIZE
++        && (buffer[0] & 0xf0) == 0xc0 && !memcmp(buffer + 1, v1, 4);
++}
++
++
++// Long header of QUIC v2 with the same connection IDs and an empty body.
++// Servers drop it, as it cannot be decrypted.
++static int send_quic_v2(int sfd, const char *buffer)
++{
++    static const char head[5] = { 
++        (char)0xd0, 0x6b, 0x33, 0x43, (char)0xcf 
++    };
++    char pkt[QUIC_MIN_SIZE] = { 0 };
++    uint8_t dcid = buffer[5];
++    if (dcid > QUIC_MAX_CID) {
++        return 0;
++    }
++    uint8_t scid = buffer[6 + dcid];
++    if (scid > QUIC_MAX_CID) {
++        return 0;
++    }
++    memcpy(pkt, buffer, 7 + dcid + scid);
++    memcpy(pkt, head, sizeof(head));
++    
++    if (send(sfd, pkt, sizeof(pkt), 0) < 0) {
++        uniperror("send");
++        return -1;
++    }
++    return 0;
++}
++
++
+ ssize_t desync_udp(int sfd, char *buffer, 
+         ssize_t n, const struct sockaddr *dst, struct desync_params *dp)
+ {
+@@ -740,5 +779,15 @@
+             return -1;
+         }
+     }
++    if ((dp->quic_v2 || dp->quic_pad) && is_quic_initial(buffer, n)) {
++        if (dp->quic_v2 && send_quic_v2(sfd, buffer) < 0) {
++            return -1;
++        }
++        if (dp->quic_pad && n <= QUIC_PAD_LIMIT) {
++            char pkt[QUIC_PAD_LIMIT + 100] = { 0 };
++            memcpy(pkt, buffer, n);
++            return send(sfd, pkt, n + dp->quic_pad, 0);
++        }
++    }
+     return send(sfd, buffer, n, 0);
+ }
+--- a/extend.c
++++ b/extend.c
+@@ -432,6 +432,13 @@
+ }
+ 
+ 
++int on_no_reply(struct poolhd *pool, struct eval *val)
++{
++    LOG(LOG_S, "no reply (fd=%d)\n", val->fd);
++    return on_trigger(DETECT_TORST, pool, val, 1);
++}
++
++
+ int on_timeout(struct poolhd *pool, struct eval *val) {
+     if (++val->to_count >= params.to_count_lim) {
+         return on_torst(pool, val);
+@@ -554,6 +561,22 @@
+ }
+ 
+ 
++static long next_reply_timeout(struct eval *client, 
++        const char *buff, ssize_t n, const union sockaddr_u *dst)
++{
++    for (struct desync_params *dp = client->dp->next; dp; dp = dp->next) {
++        if (dp->reply_timeout && (dp->detect & DETECT_TORST)
++                && !(dp->bit & client->dp_mask)
++                && check_l34(dp, SOCK_STREAM, dst)
++                && (!dp->proto || check_proto_tcp(dp->proto, buff, n))
++                && (!dp->hosts || check_host(dp->hosts, buff, n))) {
++            return dp->reply_timeout;
++        }
++    }
++    return 0;
++}
++
++
+ static struct desync_params *find_dp(struct eval *client, 
+         const char *buff, ssize_t n, const union sockaddr_u *dst)
+ {
+@@ -715,6 +738,19 @@
+         return handle_err(pool, remote, get_e());
+     }
+     remote->pair->round_sent += sn;
++    
++    if (remote->flag == FLAG_CONN && !*wait && off + sn == (size_t )*n) {
++        struct eval *client = remote->pair;
++        
++        long ms = 0;
++        if (client->mark && client->sq_buff && client->recv_count == *n) {
++            ms = next_reply_timeout(client, buff->data, *n, &remote->addr);
++        }
++        if (ms) {
++            remote->wait_reply = 1;
++            set_timer(pool, remote, ms);
++        }
++    }
+     return sn;
+ }
+ 
+@@ -733,6 +769,10 @@
+         uniperror("recv");
+         return handle_err(pool, val, get_e());
+     }
++    if (val->flag == FLAG_CONN && !val->recv_count && val->wait_reply) {
++        remove_timer(pool, val);
++        val->wait_reply = 0;
++    }
+     val->recv_count += n;
+     
+     if (val->round_sent == 0) {
+--- a/extend.h
++++ b/extend.h
+@@ -24,6 +24,8 @@
+ 
+ int on_connerr(struct poolhd *pool, struct eval *val);
+ 
++int on_no_reply(struct poolhd *pool, struct eval *val);
++
+ int on_timeout(struct poolhd *pool, struct eval *val);
+ 
+ #ifdef __linux__
+--- a/main.c
++++ b/main.c
+@@ -119,6 +119,9 @@
+     "    -r, --tlsrec <pos_t>      Make TLS record at position\n"
+     "    -m, --tlsminor <ver>      Change minor version of TLS\n"
+     "    -a, --udp-fake <count>    UDP fakes count, default 0\n"
++    "    -J, --quic <flag>         QUIC Initial: v2 - send a version 2 decoy first,\n"
++    "                              pad=<n> - append n bytes to packets of 1200-1300\n"
++    "    -G, --reply-timeout <s>   Use this torst group if ClientHello is not answered in s seconds\n"
+     #ifdef __linux__
+     "    -Y, --drop-sack           Drop packets with SACK extension\n"
+     #endif
+@@ -180,6 +183,8 @@
+     {"tlsrec",        1, 0, 'r'},
+     {"tlsminor",      1, 0, 'm'},
+     {"udp-fake",      1, 0, 'a'},
++    {"quic",          1, 0, 'J'},
++    {"reply-timeout", 1, 0, 'G'},
+     {"def-ttl",       1, 0, 'g'},
+     {"wait-send",     0, 0, 'Z'}, //
+     {"await-int",     1, 0, 'W'}, //
+@@ -1181,6 +1186,35 @@
+                 dp->udp_fake_count = val;
+             break;
+             
++        case 'J':
++            end = optarg;
++            while (end && !invalid) {
++                if (!strncmp(end, "v2", 2)) {
++                    dp->quic_v2 = 1;
++                    end += 2;
++                }
++                else if (!strncmp(end, "pad=", 4)) {
++                    val = strtol(end + 4, &end, 10);
++                    if (val <= 0 || val > 100)
++                        invalid = 1;
++                    dp->quic_pad = val;
++                }
++                else invalid = 1;
++                
++                if (*end && *end != ',') invalid = 1;
++                end = strchr(end, ',');
++                if (end) end++;
++            }
++            break;
++            
++        case 'G':;
++            float reply = strtof(optarg, &end);
++            if (!(reply > 0 && reply <= 60) || *end)
++                invalid = 1;
++            else
++                dp->reply_timeout = reply * 1000;
++            break;
++            
+         case 'V':
+             val = strtol(optarg, &end, 0);
+             if (val <= 0 || val > USHRT_MAX)
+--- a/params.h
++++ b/params.h
+@@ -96,6 +96,8 @@
+     bool md5sig;
+     struct packet fake_data;
+     int udp_fake_count;
++    bool quic_v2;
++    int quic_pad;
+     struct part fake_offset;
+     int fake_sni_count;
+     const char **fake_sni_list;
+@@ -116,6 +118,7 @@
+     int proto;
+     short detect;
+     short auto_level;
++    long reply_timeout;
+     struct mphdr *hosts;
+     struct mphdr *ipset;
+     uint16_t pf[2];
+--- a/proxy.c
++++ b/proxy.c
+@@ -666,6 +666,9 @@
+     bool wait = false;
+     struct eval *pair = val->pair;
+     
++    if (etype == POLLTIMEOUT && !pair->buff && val->wait_reply) {
++        return on_no_reply(pool, val);
++    }
+     if (etype == POLLTIMEOUT && !pair->buff && val->round_count) {
+         LOG(LOG_S, "timeout (%u) (fd=%d)\n", val->to_count, val->fd);
+         return on_timeout(pool, val);

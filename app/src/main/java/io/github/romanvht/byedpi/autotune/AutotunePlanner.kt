@@ -89,11 +89,16 @@ internal object AutotunePlanner {
         return PlanResult.Ready(AutotunePlan(form, seed, control, keepOthers, probes, generator, emptyList()))
     }
 
+    /** A complete command again: the address and port go first. */
+    fun withEndpoint(parsed: ParseResult.Ok): Strategy = parsed.strategy.groups.let { groups ->
+        Strategy(listOf(Group(null, parsed.endpoint + groups.first().args)) + groups.drop(1))
+    }
+
     private fun asset(context: Context, name: String): List<String> =
         context.assets.open(name).bufferedReader().useLines { lines -> lines.map { it.trim() }.filter { it.isNotEmpty() }.toList() }
 
     /** `{list:Name}` is replaced by the app before the engine sees it. */
-    private fun expandLists(context: Context, strategy: Strategy): Strategy {
+    fun expandLists(context: Context, strategy: Strategy): Strategy {
         if (strategy.args.none { it.value?.contains("{list:") == true }) return strategy
         val lists = DomainListUtils.getLists(context)
         return Strategy(strategy.groups.map { group ->

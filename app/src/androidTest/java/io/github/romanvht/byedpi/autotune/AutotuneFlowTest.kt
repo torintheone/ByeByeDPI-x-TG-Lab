@@ -67,8 +67,8 @@ class AutotuneFlowTest {
 
     private suspend fun <T> onMain(block: suspend () -> T): T = withContext(Dispatchers.Main) { block() }
 
-    // The final comparison alone reserves 85 requests: 3 rounds, 4 commands, 7 checks and one spare.
-    private fun form(limits: Limits = Limits(4, 120_000, 250, 4_000_000, probeTimeoutMs = 3_000)) =
+    // Enough for the search, the repeated comparison with a large file, other addresses and QUIC.
+    private fun form(limits: Limits = Limits(4, 150_000, 400, 30_000_000, probeTimeoutMs = 3_000)) =
         AutotuneForm(Target.YOUTUBE, SearchMode.QUICK, null, true, limits, seed = 5)
 
     private suspend fun start(form: AutotuneForm) {
@@ -125,6 +125,7 @@ class AutotuneFlowTest {
         fun strategy(text: String) = (CommandSyntax.parse(text, ::shellSplit) as ParseResult.Ok).strategy
         assertTrue(CommandValidator.accepts(strategy(command)))
         assertTrue(CommandValidator.accepts(strategy("-Kt -H\":a.com b.com\" -s1+s -An -d1")))
+        assertTrue(CommandValidator.accepts(Addons.quic(Addons.address(strategy(command), "1.2.3.4"), Addons.quicVariants[2])))
         assertFalse(CommandValidator.accepts(Strategy(listOf(Group(null, listOf(Arg('s', "x")))))))
         assertTrue("state is reset after an error", CommandValidator.accepts(strategy(command)))
     }
@@ -142,16 +143,19 @@ class AutotuneFlowTest {
         ActivityScenario.launch(AutotuneActivity::class.java).use {
             withTimeout(60_000) { AutotuneService.state.first { it.progress.tested >= 2 || !it.isBusy } }
             screenshot("progress")
-            withTimeout(150_000) { AutotuneService.awaitStopped() }
+            withTimeout(180_000) { AutotuneService.awaitStopped() }
             screenshot("result")
         }
         val report = AutotuneService.state.value.report!!
         android.util.Log.i("AutotuneFlowTest", report.toString())
         assertTrue(report.stopReason.toString(), report.stopReason !in listOf(StopReason.FAILED, StopReason.CANCELLED))
-        assertTrue(report.candidates.size in 2..4)
-        assertTrue(report.requests <= 250)
+        assertTrue(report.candidates.size in 2..8)
+        assertTrue(report.requests <= 400)
         assertTrue(report.servers.toString(), report.servers!!.checked > 10 && report.servers!!.opened > 0)
         assertTrue(report.runs.all { it.startError == null })
+        assertNotNull("QUIC was asked", report.quic)
+        android.util.Log.i("AutotuneFlowTest", "ip=${report.ip} quic=${report.quic} large=" +
+                report.runs.flatMap { it.probes }.filter { it.part == Part.YOUTUBE_LARGE }.map { "${it.verdict} ${it.httpStatus} ${it.bytes}" })
         assertTrue(report.candidates.drop(1).all { it.command.endsWith("-An $command") })
         assertEquals(command, context.getPreferences().getCmdArgs())
         assertEquals(AppStatus.Running, appStatus.first)

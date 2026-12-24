@@ -25,6 +25,8 @@ data class Stats(
     val instagram: PartStats get() = sum { it.isInstagram }
     val video: PartStats get() = sum { it == Part.YOUTUBE_VIDEO }
     val media: PartStats get() = sum { it == Part.YOUTUBE_MEDIA }
+    val large: PartStats get() = sum { it == Part.YOUTUBE_LARGE }
+    val quic: PartStats get() = sum { it == Part.YOUTUBE_QUIC }
     val all: PartStats get() = sum { it != Part.CONTROL }
 }
 
@@ -35,7 +37,8 @@ object Evaluation {
     fun stats(runs: List<CandidateRun>): Stats {
         val usable = runs.filter { it.complete }
         val probes = usable.flatMap { it.probes }.filter { it.part != Part.CONTROL && !it.verdict.isInconclusive }
-        val times = probes.filter { it.verdict.isSuccess }.map { it.ttfbMs }.sorted()
+        val pages = probes.filter { it.part != Part.YOUTUBE_LARGE && it.part != Part.YOUTUBE_QUIC }
+        val times = pages.filter { it.verdict.isSuccess }.map { it.ttfbMs }.sorted()
         val media = probes.filter { it.part == Part.YOUTUBE_MEDIA && it.verdict.isSuccess && it.transferMs > 0 }
         return Stats(
             parts = probes.groupBy { it.part }.mapValues { (_, list) ->
@@ -47,7 +50,7 @@ object Evaluation {
             maxTtfbMs = times.lastOrNull(),
             mediaBytesPerSecond = if (media.isEmpty()) null
                 else media.sumOf { it.bytes } * 1000 / media.sumOf { it.transferMs },
-            reachableHosts = probes.groupBy { it.host }.filterValues { list ->
+            reachableHosts = pages.groupBy { it.host }.filterValues { list ->
                 list.count { it.verdict.isSuccess } * 2 > list.size
             }.keys,
             failures = probes.filterNot { it.verdict.isSuccess }.groupingBy { it.verdict }.eachCount(),
@@ -74,6 +77,8 @@ object Evaluation {
         val order = mutableListOf<(Candidate) -> Double>()
         order += { -primary(stats(it), target, media).rate }
         if (target == Target.BOTH) order += { -stats(it).instagram.rate }
+        order += { -stats(it).large.rate }
+        order += { -stats(it).quic.rate }
         order += { stats(it).interruptions.toDouble() / stats(it).rounds.coerceAtLeast(1) }
         order += { -stats(it).all.rate }
         order += { ((stats(it).medianTtfbMs ?: Long.MAX_VALUE) / TTFB_STEP_MS).toDouble() }
@@ -113,8 +118,21 @@ object Evaluation {
             val gain = pairs.sumOf { (mine, base) -> mine.rate - base.rate }
             val wins = pairs.count { (mine, base) -> mine.rate > base.rate }
             val losses = pairs.count { (mine, base) -> mine.rate < base.rate }
-            if (gain <= 0) continue
-            if (wins < 2 || losses > 0) {
+            // With equal reachability, large downloads and QUIC may still decide.
+            val others = listOf<(Stats) -> PartStats>({ it.large }, { it.quic }).map { part ->
+                rounds.map { round ->
+                    val mine = part(stats(listOf(own.getValue(round))))
+                    val base = part(stats(listOf(control.getValue(round))))
+                    if (mine.attempts == 0 || base.attempts == 0) 0.0 else mine.rate - base.rate
+                }
+            }
+            if (gain > 0 && others[0].sum() < 0) {
+                fallback = Advice.LARGE_WORSE
+                continue
+            }
+            val better = others.any { changes -> changes.count { it > 0 } >= 2 && changes.none { it < 0 } }
+            if (gain <= 0 && !(losses == 0 && better && others.all { it.sum() >= 0 })) continue
+            if (gain > 0 && (wins < 2 || losses > 0)) {
                 fallback = Advice.KEEP_NOT_REPRODUCED
                 continue
             }

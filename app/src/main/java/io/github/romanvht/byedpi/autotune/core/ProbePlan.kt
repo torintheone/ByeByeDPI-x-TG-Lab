@@ -8,7 +8,13 @@ data class ProbePlan(
     val control: ProbeSpec?,
     /** All known video servers. When present, the video part of [probes] is chosen from them. */
     val pool: List<ProbeSpec> = emptyList(),
+    /** Checks beyond reachability. Null when the target is not YouTube. */
+    val extras: Extras? = null,
 ) {
+    /** [index] names the current version of the large file. */
+    data class Extras(val index: String = "https://www.youtube.com/iframe_api", val quicPort: Int = 443)
+
+
     /**
      * Servers the control could not open come first: only there can another strategy be better.
      * A few open ones stay in the set to notice losses.
@@ -31,6 +37,16 @@ data class ProbePlan(
         private const val IMAGE = 192 * 1024
         const val MEDIA_QUICK = 192 * 1024
         const val MEDIA_EXTENDED = 384 * 1024
+        /** Flows were seen cut at 0.93 to 1.06 MB. */
+        const val LARGE = 1280 * 1024
+        private val PLAYER = Regex("""/s/player/([0-9a-f]{6,16})/""")
+
+        /** The player script of YouTube is about 3 MB. [index] is the text of the page that names it. */
+        fun largeFile(indexUrl: String, index: String): ProbeSpec? {
+            val version = PLAYER.find(index.replace("\\/", "/"))?.groupValues?.get(1) ?: return null
+            return ProbeSpec(Part.YOUTUBE_LARGE, "${indexUrl.substringBeforeLast('/')}/s/player/$version/player_ias.vflset/en_US/base.js", Expect.FILE, LARGE)
+        }
+
         const val MAX_CUSTOM_QUICK = 6
         const val MAX_CUSTOM_EXTENDED = 10
 
@@ -76,7 +92,8 @@ data class ProbePlan(
                     .take(if (quick) MAX_CUSTOM_QUICK else MAX_CUSTOM_EXTENDED)
                     .mapTo(probes) { reach(Part.CUSTOM, it) }
             }
-            return ProbePlan(probes, reach(Part.CONTROL, "https://www.gstatic.com/generate_204"), pool)
+            return ProbePlan(probes, reach(Part.CONTROL, "https://www.gstatic.com/generate_204"), pool,
+                Extras().takeIf { target == Target.YOUTUBE || both })
         }
 
         fun customUrl(site: String): String? {
