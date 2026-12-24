@@ -60,8 +60,11 @@ class Budget(private val maxRequests: Int, private val maxBytes: Long) {
 
 /** Remembers the addresses of a session, so that every variant is compared on the same ones. */
 class AddressBook(
-    /** The tunnel offers IPv6 to apps, which prefer it. */
-    private val preferIpv6: Boolean,
+    /**
+     * Take the address the system puts first: IPv6 where it works. False when apps get IPv4 only,
+     * as in a tunnel without IPv6.
+     */
+    private val systemOrder: Boolean,
     private val lookup: (String) -> List<InetAddress>,
 ) {
     private val known = ConcurrentHashMap<String, List<InetAddress>>()
@@ -80,11 +83,12 @@ class AddressBook(
         return when (ipv6) {
             true -> six
             false -> four
-            null -> if (preferIpv6) six ?: four else four ?: six
+            null -> if (systemOrder) list.firstOrNull() else four ?: six
         }
     }
 
-    fun hasIpv6(host: String): Boolean = all(host).any { it is Inet6Address }
+    /** Names may have IPv6 addresses that this network cannot reach. The system puts those last. */
+    fun hasIpv6(host: String): Boolean = all(host).firstOrNull() is Inet6Address
 }
 
 fun interface TlsConnector {

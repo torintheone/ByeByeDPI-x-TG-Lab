@@ -156,7 +156,8 @@ class AutotuneFlowTest {
         assertNotNull("QUIC was asked", report.quic)
         android.util.Log.i("AutotuneFlowTest", "ip=${report.ip} quic=${report.quic} large=" +
                 report.runs.flatMap { it.probes }.filter { it.part == Part.YOUTUBE_LARGE }.map { "${it.verdict} ${it.httpStatus} ${it.bytes}" })
-        assertTrue(report.candidates.drop(1).all { it.command.endsWith("-An $command") })
+        // An extended original has its additions around it, every other variant in front of it.
+        assertTrue(report.candidates.drop(1).all { if (it.origin == Origin.ADDON) command in it.command else it.command.endsWith("-An $command") })
         assertEquals(command, context.getPreferences().getCmdArgs())
         assertEquals(AppStatus.Running, appStatus.first)
         assertNull(AutotuneProfiles.store(context).read().snapshot)

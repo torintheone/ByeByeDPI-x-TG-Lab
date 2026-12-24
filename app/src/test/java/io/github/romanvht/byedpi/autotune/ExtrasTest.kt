@@ -67,6 +67,19 @@ class ExtrasTest {
         assertNull(ProbePlan.largeFile("https://www.youtube.com/iframe_api", "<html>"))
     }
 
+    @Test
+    fun unreachableIpv6IsNotChosen() {
+        val four = InetAddress.getByName("10.0.0.1")
+        val six = InetAddress.getByName("2001:db8::1")
+        val broken = AddressBook(true) { listOf(four, six) }
+        assertEquals(four, broken.find("a.b", null))
+        assertFalse(broken.hasIpv6("a.b"))
+        val working = AddressBook(true) { listOf(six, four) }
+        assertEquals(six, working.find("a.b", null))
+        assertTrue(working.hasIpv6("a.b"))
+        assertEquals(four, AddressBook(false) { listOf(six, four) }.find("a.b", null))
+    }
+
     // ---- Whole sessions with a simulated engine ----
 
     private var active = ""
