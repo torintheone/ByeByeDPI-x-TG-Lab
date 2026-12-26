@@ -29,6 +29,8 @@ class TestNet : Closeable {
     val unresolved = ConcurrentHashMap.newKeySet<String>()!!
     val refused = ConcurrentHashMap.newKeySet<String>()!!
     val silent = ConcurrentHashMap.newKeySet<String>()!!
+    /** Hosts behind addresses, for clients that look names up themselves. */
+    val names = ConcurrentHashMap<String, String>()
     val openTunnels = AtomicInteger()
 
     private val loopback = InetAddress.getByName("127.0.0.1")
@@ -50,11 +52,16 @@ class TestNet : Closeable {
     }
 
     private fun serve(socket: Socket) {
+        while (answer(socket)) Unit
+    }
+
+    /** Returns true when the client keeps the connection. */
+    private fun answer(socket: Socket): Boolean {
         val input = socket.getInputStream()
         val head = StringBuilder()
         while (!head.endsWith("\r\n\r\n")) {
             val next = input.read()
-            if (next < 0) return
+            if (next < 0) return false
             head.append(next.toChar())
         }
         val request = head.toString()
@@ -62,6 +69,7 @@ class TestNet : Closeable {
         requests += host
         val reply = replies[host] ?: Reply { _, out, _ -> out.text("HTTP/1.1 204 No Content\r\n\r\n") }
         reply.respond(request, socket.getOutputStream(), socket)
+        return "Connection: keep-alive" in request && !socket.isClosed
     }
 
     private fun tunnel(client: Socket) {
@@ -69,8 +77,10 @@ class TestNet : Closeable {
         val out = client.getOutputStream()
         input.skipExactly(3)
         out.write(byteArrayOf(5, 0))
-        input.skipExactly(4)
-        val name = ByteArray(input.read()).also { bytes -> for (i in bytes.indices) bytes[i] = input.read().toByte() }.decodeToString()
+        input.skipExactly(3)
+        val byName = input.read() == 3
+        val target = ByteArray(if (byName) input.read() else 4).also { bytes -> for (i in bytes.indices) bytes[i] = input.read().toByte() }
+        val name = if (byName) target.decodeToString() else names.getValue(InetAddress.getByAddress(target).hostAddress!!)
         input.skipExactly(2)
         fun answer(code: Int) = out.write(byteArrayOf(5, code.toByte(), 0, 1, 0, 0, 0, 0, 0, 0))
         when (name) {

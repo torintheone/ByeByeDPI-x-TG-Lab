@@ -7,19 +7,29 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.security.cert.CertificateException
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.SSLException
 import javax.net.ssl.SSLSocket
+import kotlin.concurrent.thread
 
 /** Shared by all probes of a session. Limits hold even without Content-Length or when Range is ignored. */
 class Budget(private val maxRequests: Int, private val maxBytes: Long) {
@@ -53,6 +63,60 @@ class Budget(private val maxRequests: Int, private val maxBytes: Long) {
     }
 }
 
+/** Remembers the addresses of a session, so that every variant is compared on the same ones. */
+class AddressBook(
+    /**
+     * Take the address the system puts first: IPv6 where it works. False when apps get IPv4 only,
+     * as in a tunnel without IPv6.
+     */
+    private val systemOrder: Boolean,
+    private val lookup: (String) -> List<InetAddress>,
+) {
+    private val known = ConcurrentHashMap<String, List<InetAddress>>()
+    private val running = HashMap<String, FutureTask<List<InetAddress>>>()
+
+    /**
+     * The system may take half a minute to give up on a name and cannot be interrupted. So the
+     * question gets its own thread, and one that is still open is waited for again, not repeated.
+     */
+    private fun ask(host: String, timeoutMs: Long): List<InetAddress> {
+        val task = synchronized(running) {
+            running.getOrPut(host) { FutureTask { lookup(host) }.also { thread(isDaemon = true, name = "dns") { it.run() } } }
+        }
+        val found = try {
+            task.get(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (_: TimeoutException) {
+            return emptyList()
+        } catch (_: ExecutionException) {
+            emptyList()
+        }
+        if (found.isNotEmpty()) known[host] = found
+        synchronized(running) { if (running[host] === task) running.remove(host) }
+        return found
+    }
+
+    /** [ipv6] is null for the usual choice of an app. Blocks for up to [timeoutMs] on a new name. */
+    fun find(host: String, ipv6: Boolean?, timeoutMs: Int): InetAddress? {
+        val list = known[host] ?: ask(host, timeoutMs.toLong())
+        val six = list.firstOrNull { it is Inet6Address }
+        val four = list.firstOrNull { it is Inet4Address }
+        return when (ipv6) {
+            true -> six
+            false -> four
+            null -> if (systemOrder) list.firstOrNull() else four ?: six
+        }
+    }
+
+    /** An earlier [find] succeeded. */
+    fun isKnown(host: String): Boolean = known.containsKey(host)
+
+    /**
+     * For a known name. Names may have IPv6 addresses that this network cannot reach. The system
+     * puts those last.
+     */
+    fun hasIpv6(host: String): Boolean = known[host]?.firstOrNull() is Inet6Address
+}
+
 fun interface TlsConnector {
     /** Completes a handshake with full certificate and host name verification. */
     fun connect(socket: Socket, host: String, port: Int): SSLSocket
@@ -67,11 +131,16 @@ class ProbeClient(
     private val budget: Budget,
     private val timeoutMs: Int,
     private val nowSeconds: () -> Long = { System.currentTimeMillis() / 1000 },
+    /** Null leaves names to the engine. It prefers IPv6, while the tunnel may give apps IPv4 only. */
+    private val addresses: AddressBook? = null,
+    private val quicPort: Int = 443,
 ) {
     private class Failure(val verdict: Verdict) : IOException(verdict.name)
 
     /** The request budget is spent, or a stop was requested: the run is incomplete. */
-    suspend fun probe(spec: ProbeSpec, proxyPort: Int): ProbeResult = coroutineScope {
+    suspend fun probe(spec: ProbeSpec, proxyPort: Int): ProbeResult = probe(spec, proxyPort, null)
+
+    private suspend fun probe(spec: ProbeSpec, proxyPort: Int, text: ByteArrayOutputStream?): ProbeResult = coroutineScope {
         val connection = Connection()
         val closer = launch(start = CoroutineStart.UNDISPATCHED) {
             try {
@@ -81,18 +150,18 @@ class ProbeClient(
             }
         }
         try {
-            withContext(Dispatchers.IO) { execute(spec, proxyPort, connection) }
+            withContext(Dispatchers.IO) { execute(spec, proxyPort, connection, text) }
         } finally {
             closer.cancel()
         }
     }
 
     private class Connection {
-        private var socket: Socket? = null
+        private var socket: AutoCloseable? = null
         private var closed = false
 
         @Synchronized
-        fun use(next: Socket) {
+        fun use(next: AutoCloseable) {
             socket = next
             if (closed) close()
         }
@@ -102,7 +171,7 @@ class ProbeClient(
             closed = true
             try {
                 socket?.close()
-            } catch (_: IOException) {
+            } catch (_: Exception) {
             }
         }
     }
@@ -113,12 +182,27 @@ class ProbeClient(
         var ttfb = 0L
         var bodyStarted = 0L
         var lastByte = 0L
+        var address = ""
+        var text: ByteArrayOutputStream? = null
     }
 
-    private fun execute(spec: ProbeSpec, proxyPort: Int, connection: Connection): ProbeResult {
+    /** Body of a small text, or the reason why it was not received in full. */
+    suspend fun read(url: String, proxyPort: Int, limit: Int): Pair<String?, Verdict> {
+        val text = ByteArrayOutputStream()
+        val result = probe(ProbeSpec(Part.CONTROL, url, Expect.AVAILABILITY, limit), proxyPort, text)
+        return when {
+            !result.verdict.isSuccess -> null to result.verdict
+            result.httpStatus != 200 -> null to Verdict.HTTP_ERROR
+            else -> text.toString("ISO-8859-1") to result.verdict
+        }
+    }
+
+    private fun execute(spec: ProbeSpec, proxyPort: Int, connection: Connection, text: ByteArrayOutputStream?): ProbeResult {
         val state = State()
+        state.text = text
         val verdict = try {
-            request(spec, proxyPort, connection, state)
+            if (spec.expect == Expect.QUIC) askQuic(spec, proxyPort, connection, state)
+            else request(spec, proxyPort, connection, state)
         } catch (e: Failure) {
             e.verdict
         } catch (_: SocketTimeoutException) {
@@ -134,7 +218,18 @@ class ProbeClient(
             bytes = state.bytes,
             ttfbMs = state.ttfb,
             transferMs = if (state.lastByte > state.bodyStarted) (state.lastByte - state.bodyStarted) / 1_000_000 else 0,
+            address = state.address,
         )
+    }
+
+    private fun askQuic(spec: ProbeSpec, proxyPort: Int, connection: Connection, state: State): Verdict {
+        val address = addresses?.find(spec.host, spec.ipv6, timeoutMs) ?: return Verdict.DNS_ERROR
+        state.address = address.hostAddress.orEmpty()
+        if (!budget.takeRequest()) return Verdict.BUDGET_EXCEEDED
+        val started = System.nanoTime()
+        return QuicProbe(timeoutMs).run(address, quicPort, spec.host, proxyPort, connection::use).also {
+            state.ttfb = (System.nanoTime() - started) / 1_000_000
+        }
     }
 
     private fun classify(error: IOException): Verdict {
@@ -152,22 +247,25 @@ class ProbeClient(
         var url = spec.url
         repeat(MAX_REDIRECTS + 1) {
             val target = parseHttps(url) ?: return Verdict.BAD_REDIRECT
+            val address = addresses?.let { it.find(target.host, spec.ipv6, timeoutMs) ?: return Verdict.DNS_ERROR }
+            state.address = address?.hostAddress.orEmpty()
             if (!budget.takeRequest()) return Verdict.BUDGET_EXCEEDED
             val started = System.nanoTime()
-            val deadline = started + timeoutMs * 2_000_000L
+            // A large file needs its time on a slow network. A silent one is noticed earlier.
+            val deadline = started + maxOf(timeoutMs * 2L, spec.readLimit.toLong() / SLOWEST) * 1_000_000
             val raw = Socket()
             connection.use(raw)
             try {
-                openTunnel(raw, proxyPort, target.host, target.port)
+                openTunnel(raw, proxyPort, target.host, address, target.port)
                 raw.soTimeout = timeoutMs
                 val socket = tls.connect(raw, target.host, target.port)
                 connection.use(socket)
                 socket.soTimeout = timeoutMs
-                val ranged = spec.expect == Expect.MEDIA
+                if (spec.expect == Expect.FLOW) return keepAsking(spec, target, socket, state)
+                val ranged = spec.expect == Expect.MEDIA || spec.expect == Expect.FILE
                 socket.outputStream.write(buildString {
-                    append("GET ${target.path} HTTP/1.1\r\nHost: ${target.authority}\r\n")
-                    append("User-Agent: Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36\r\n")
-                    append("Accept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n")
+                    append(target.request())
+                    append("Connection: close\r\n")
                     if (ranged) append("Range: bytes=0-${spec.readLimit - 1}\r\n")
                     append("\r\n")
                 }.toByteArray(Charsets.ISO_8859_1))
@@ -193,6 +291,70 @@ class ProbeClient(
         return Verdict.BAD_REDIRECT
     }
 
+    /**
+     * Asks for the same small page over one connection. Each answer is short, but a filter that
+     * counts the bytes of a connection sees one long transfer.
+     */
+    private fun keepAsking(spec: ProbeSpec, target: HttpsTarget, socket: Socket, state: State): Verdict {
+        val started = System.nanoTime()
+        val question = (target.request() + "Connection: keep-alive\r\n\r\n").toByteArray(Charsets.ISO_8859_1)
+        val input = BufferedInputStream(socket.inputStream, 8192)
+        val buffer = ByteArray(8192)
+        var answers = 0
+        try {
+            // One at a time: video servers ignore requests sent ahead.
+            while (answers < FLOW_ANSWERS) {
+                socket.outputStream.write(question)
+                socket.outputStream.flush()
+                val head = readHead(input) ?: throw EOFException()
+                if (answers == 0) {
+                    state.status = head.status
+                    state.ttfb = (System.nanoTime() - started) / 1_000_000
+                    state.bodyStarted = System.nanoTime()
+                }
+                val chunked = head.headers["transfer-encoding"].orEmpty().contains("chunked", ignoreCase = true)
+                val body: InputStream = if (chunked) ChunkedInput(input) else input
+                var left = when {
+                    head.status == 204 || head.status == 304 -> 0L
+                    chunked -> Long.MAX_VALUE
+                    // Without a length the answer ends with the connection, which proves nothing.
+                    else -> head.headers["content-length"]?.toLongOrNull() ?: return Verdict.REACHABLE
+                }
+                if (!count(head.size, state)) return Verdict.BUDGET_EXCEEDED
+                while (left > 0 && state.bytes < spec.readLimit) {
+                    val read = body.read(buffer, 0, minOf(buffer.size.toLong(), left).toInt())
+                    if (read < 0) {
+                        if (chunked) break
+                        throw EOFException()
+                    }
+                    left -= read
+                    if (!count(read, state)) return Verdict.BUDGET_EXCEEDED
+                }
+                if (state.bytes >= spec.readLimit) return Verdict.CONTENT_OK
+                // The server ends the connection by itself.
+                if (head.headers["connection"].equals("close", ignoreCase = true)) return Verdict.REACHABLE
+                answers++
+                // Slow, but not cut.
+                if (System.nanoTime() - started > timeoutMs * 2_000_000L) return Verdict.REACHABLE
+            }
+        } catch (e: Failure) {
+            throw e
+        } catch (e: IOException) {
+            if (state.bytes == 0L) throw e
+            // The server may simply not want to answer again on the same connection.
+            if (answers < FLOW_PROOF) return Verdict.REACHABLE
+            return if (e is SocketTimeoutException) Verdict.STALLED else Verdict.PARTIAL_BODY
+        }
+        return Verdict.REACHABLE
+    }
+
+    private fun count(size: Int, state: State): Boolean {
+        val granted = budget.takeBytes(size)
+        state.bytes += granted
+        state.lastByte = System.nanoTime()
+        return granted == size
+    }
+
     private fun Connection.closeCurrent(raw: Socket) {
         try {
             raw.close()
@@ -209,10 +371,12 @@ class ProbeClient(
             when {
                 isExpired(url) && head.status in listOf(403, 404, 410) -> return Verdict.URL_EXPIRED
                 head.status == 401 || head.status == 403 -> return Verdict.HTTP_FORBIDDEN
-                head.status != 200 && !(head.status == 206 && spec.expect == Expect.MEDIA) -> return Verdict.HTTP_ERROR
+                head.status != 200 && !(head.status == 206 && spec.expect != Expect.IMAGE) -> return Verdict.HTTP_ERROR
             }
-            val expected = if (spec.expect == Expect.IMAGE) listOf("image/") else listOf("video/", "audio/")
-            if (expected.none { type.startsWith(it) }) return Verdict.WRONG_TYPE
+            if (spec.expect != Expect.FILE) {
+                val expected = if (spec.expect == Expect.IMAGE) listOf("image/") else listOf("video/", "audio/")
+                if (expected.none { type.startsWith(it) }) return Verdict.WRONG_TYPE
+            }
         }
 
         var total = head.headers["content-length"]?.toLongOrNull()
@@ -261,6 +425,7 @@ class ProbeClient(
                 }
                 if (count < 0) break
                 state.bytes += count
+                state.text?.write(buffer, 0, count)
                 state.lastByte = System.nanoTime()
             }
         } catch (_: SocketTimeoutException) {
@@ -271,7 +436,7 @@ class ProbeClient(
         return null
     }
 
-    private fun openTunnel(socket: Socket, proxyPort: Int, host: String, port: Int) {
+    private fun openTunnel(socket: Socket, proxyPort: Int, host: String, address: InetAddress?, port: Int) {
         try {
             socket.tcpNoDelay = true
             socket.connect(InetSocketAddress("127.0.0.1", proxyPort), 1_000)
@@ -283,8 +448,9 @@ class ProbeClient(
         val input = socket.getInputStream()
         out.write(byteArrayOf(5, 1, 0))
         if (input.read() != 5 || input.read() != 0) throw Failure(Verdict.LOCAL_PROXY_ERROR)
-        val name = host.toByteArray(Charsets.US_ASCII)
-        out.write(byteArrayOf(5, 1, 0, 3, name.size.toByte()) + name + byteArrayOf((port shr 8).toByte(), port.toByte()))
+        val where = address?.address?.let { byteArrayOf(if (it.size == 4) 1 else 4) + it }
+            ?: host.toByteArray(Charsets.US_ASCII).let { byteArrayOf(3, it.size.toByte()) + it }
+        out.write(byteArrayOf(5, 1, 0) + where + byteArrayOf((port shr 8).toByte(), port.toByte()))
         val reply = ByteArray(4)
         readFully(input, reply)
         when (reply[1].toInt()) {
@@ -311,7 +477,7 @@ class ProbeClient(
         }
     }
 
-    private class Head(val status: Int, val headers: Map<String, String>)
+    private class Head(val status: Int, val headers: Map<String, String>, val size: Int)
 
     private fun readHead(input: InputStream): Head? {
         var size = 0
@@ -334,7 +500,7 @@ class ProbeClient(
                 if (next.isEmpty()) break
                 headers[next.substringBefore(':').trim().lowercase(Locale.ROOT)] = next.substringAfter(':', "").trim()
             }
-            if (status !in 100..199) return Head(status, headers)
+            if (status !in 100..199) return Head(status, headers, size)
         }
     }
 
@@ -379,10 +545,20 @@ class ProbeClient(
 
     class HttpsTarget(val host: String, val port: Int, val path: String) {
         val authority: String get() = if (port == 443) host else "$host:$port"
+
+        /** Without the line about the connection and the empty one at the end. */
+        fun request(): String = "GET $path HTTP/1.1\r\nHost: $authority\r\n" +
+                "User-Agent: Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36\r\n" +
+                "Accept: */*\r\nAccept-Encoding: identity\r\n"
     }
 
     companion object {
         private const val MAX_REDIRECTS = 3
+        private const val FLOW_ANSWERS = 100
+        /** So many answers show that the server keeps connections, and silence after them is a cut. */
+        private const val FLOW_PROOF = 3
+        /** Bytes per millisecond, about 0.5 Mbit/s. */
+        private const val SLOWEST = 64
         private const val MAX_HEAD = 32 * 1024
         private val REDIRECTS = setOf(301, 302, 303, 307, 308)
         private val STATUS = Regex("""^HTTP/1\.[01] (\d{3})""")

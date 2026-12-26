@@ -67,6 +67,7 @@ object DiagnosticUtils {
                     appFilter(context, preferences.getStringNotNull("applist_type", "disable"))
                 ))
             }
+            appendLine(value(context, R.string.quic_disable_setting, state(context, preferences.getBoolean("quic_disable", false))))
             appendLine(value(context, R.string.bye_dpi_proxy_ip_setting, ip))
             appendLine(value(context, R.string.byedpi_proxy_port_setting, port))
 

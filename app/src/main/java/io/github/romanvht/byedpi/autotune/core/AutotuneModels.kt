@@ -8,6 +8,12 @@ enum class SearchMode { QUICK, EXTENDED, EXPERIMENTAL }
 /** Independent parts of a service. They are never merged into one number. */
 enum class Part {
     YOUTUBE_UI, YOUTUBE_API, YOUTUBE_THUMBS, YOUTUBE_VIDEO, YOUTUBE_MEDIA,
+    /** More than 1 MiB over one connection: some filters cut a flow only after that. */
+    YOUTUBE_LARGE,
+    /** Many small answers of a video server over one connection: some filters cut it after 16 KB or so. */
+    YOUTUBE_FLOW,
+    /** First answer of a video server over UDP. */
+    YOUTUBE_QUIC,
     INSTAGRAM_API, INSTAGRAM_MEDIA,
     CUSTOM,
     CONTROL;
@@ -22,6 +28,12 @@ enum class Expect {
     AVAILABILITY,
     IMAGE,
     MEDIA,
+    /** The beginning of any large file. */
+    FILE,
+    /** Repeated requests over one connection until [ProbeSpec.readLimit] bytes came back. */
+    FLOW,
+    /** Any QUIC answer to our first packet. Uses UDP. */
+    QUIC,
 }
 
 enum class Verdict {
@@ -57,8 +69,10 @@ data class ProbeSpec(
     val part: Part,
     val url: String,
     val expect: Expect,
-    /** Body bytes to read at most. For [Expect.MEDIA] it is also the requested range. */
+    /** Body bytes to read at most. For [Expect.MEDIA] and [Expect.FILE] it is also the requested range. */
     val readLimit: Int,
+    /** Version of IP to use. Null means the one that apps get through the tunnel. */
+    val ipv6: Boolean? = null,
 ) {
     val host: String get() = url.substringAfter("://").substringBefore('/').substringBefore(':')
 }
@@ -71,6 +85,8 @@ data class ProbeResult(
     val bytes: Long = 0,
     val ttfbMs: Long = 0,
     val transferMs: Long = 0,
+    /** Address that was asked for, empty when the engine looked it up. */
+    val address: String = "",
 )
 
 data class Limits(
@@ -85,8 +101,8 @@ data class Limits(
         private const val MIB = 1024L * 1024
 
         fun of(mode: SearchMode): Limits = when (mode) {
-            SearchMode.QUICK -> Limits(16, 5 * 60_000L, 240, 20 * MIB)
-            SearchMode.EXTENDED -> Limits(40, 12 * 60_000L, 600, 60 * MIB, probeTimeoutMs = 5_000)
+            SearchMode.QUICK -> Limits(16, 6 * 60_000L, 400, 30 * MIB)
+            SearchMode.EXTENDED -> Limits(40, 12 * 60_000L, 800, 60 * MIB, probeTimeoutMs = 5_000)
             SearchMode.EXPERIMENTAL -> Limits(120, 30 * 60_000L, 2_000, 100 * MIB, parallel = 4)
         }
     }
@@ -96,6 +112,8 @@ enum class Origin {
     CONTROL, BUILT_IN, MUTATION, COMBINATION, READY_MADE,
     /** Put together from random operations. */
     RANDOM,
+    /** A strategy extended with [Addons]. */
+    ADDON,
 }
 
 data class Candidate(
@@ -138,6 +156,8 @@ enum class Advice {
     INCOMPLETE,
     /** YouTube improved, but Instagram became worse. */
     INSTAGRAM_WORSE,
+    /** Opens more servers, but breaks off large downloads more often. */
+    LARGE_WORSE,
 }
 
 data class Recommendation(
@@ -155,6 +175,13 @@ data class ServerCheck(
     /** Nothing is left that another strategy could open. */
     val allOpened: Boolean get() = opened > 0 && opened == checked - unresolved
 }
+
+/** Video servers over both versions of IP with the original strategy. */
+data class IpCheck(val checked4: Int, val opened4: Int, val checked6: Int, val opened6: Int) {
+    val ipv6Better: Boolean get() = checked6 > 0 && opened6 * checked4 > opened4 * checked6
+}
+
+data class QuicCheck(val servers: Int, val opened: Int, val best: Int)
 
 data class SessionReport(
     val sessionId: String,
@@ -182,6 +209,10 @@ data class SessionReport(
     /** Marks set by the person after watching real videos, keyed by candidate id. */
     val marks: Map<String, PlaybackMark> = emptyMap(),
     val servers: ServerCheck? = null,
+    val ip: IpCheck? = null,
+    val quic: QuicCheck? = null,
+    /** Why the large download was left out. */
+    val largeSkipped: Verdict? = null,
 )
 
 enum class PlaybackMark { PLAYS, PLAYS_WITH_STOPS, DOES_NOT_PLAY }

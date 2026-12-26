@@ -61,19 +61,20 @@ object CommandSyntax {
         "fake-tls-mod" to 'Q', "oob-data" to 'e', "mod-http" to 'M', "tlsrec" to 'r',
         "tlsminor" to 'm', "udp-fake" to 'a', "def-ttl" to 'g', "wait-send" to 'Z',
         "await-int" to 'W', "drop-sack" to 'Y', "protect-path" to 'P', "ipset" to 'j',
-        "connect-to" to 'C', "comment" to '#', "cache-merge" to '/',
+        "connect-to" to 'C', "quic" to 'J', "reply-timeout" to 'G', "comment" to '#', "cache-merge" to '/',
     )
     private const val FLAGS = "DNXUhvEFSZY"
     private val known = longOptions.values.toSet()
 
     /** Daemon mode, traffic redirection, option copying: outside of what a search may touch. */
-    private const val REFUSED = "DhvEBCP"
+    private const val REFUSED = "DhvEBP"
     private const val FILES = "wy"
 
     /** Options that act on the whole engine and not on the group they are written in. */
     const val GLOBAL = "NXUIbcxFTg/WZ"
 
     private val offset = Regex("""[+-]?\d{1,5}(:[1-9]\d{0,3}(:\d{1,4})?)?(\+[shn][a-z]{0,2})?""")
+    private val ADDRESS = Regex("""tcp://(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3}):443""")
     private val number = Regex("""\d{1,9}""")
     private val range = Regex("""[1-9]\d{0,8}(-[1-9]\d{0,8})?""")
 
@@ -134,6 +135,7 @@ object CommandSyntax {
             if (arg.key in "Hjl" && !arg.value.orEmpty().startsWith(":")) {
                 return fail(Problem.FILE_ACCESS, arg.token)
             }
+            if (arg.key == 'C' && !isValid(arg)) return fail(Problem.UNSUPPORTED_OPTION, "-C")
             if (!isValid(arg)) return fail(Problem.BAD_VALUE, arg.token)
         }
 
@@ -150,8 +152,17 @@ object CommandSyntax {
             }
         }
         groups += Group(trigger, current)
+        // Only our own form: another server for YouTube. Anything else would redirect foreign traffic.
+        groups.firstOrNull { group -> group.args.any { it.key == 'C' } && !isYoutubeOnly(group) }
+            ?.let { return fail(Problem.UNSUPPORTED_OPTION, "-C") }
         if (groups.size > MAX_GROUPS) return fail(Problem.TOO_MANY_GROUPS, groups.size.toString())
         return ParseResult.Ok(Strategy(groups), endpoint)
+    }
+
+    /** Acts on TLS connections to YouTube and on nothing else. */
+    fun isYoutubeOnly(group: Group): Boolean {
+        val hosts = group.hostValues().flatMap { it.removePrefix(":").split(' ', '\n') }.filter { it.isNotBlank() }
+        return hosts.isNotEmpty() && hosts.all(ServiceDomains::isYoutube) && group.args.any { it.key == 'K' && it.value == "t" }
     }
 
     /** Mirrors the value checks of `parse_args` in the bundled engine. */
@@ -178,6 +189,9 @@ object CommandSyntax {
             'W', 'x' -> numberIn(0L..10_000)
             '/' -> numberIn(0L..32)
             'T' -> value.split(':').let { parts -> parts.size <= 4 && parts.all { it.toFloatOrNull()?.let { n -> n >= 0 } == true } }
+            'J' -> value.split(',').all { it == "v2" || it == "drop" || it.matches(Regex("""pad=([1-9]\d?|100)""")) }
+            'G' -> value.toFloatOrNull()?.let { it > 0 && it <= 60 } == true
+            'C' -> ADDRESS.matchEntire(value)?.groupValues?.drop(1)?.all { it.toInt() <= 255 } == true
             'H', 'j', 'l' -> value.length > 1
             'I', '#' -> value.isNotBlank()
             else -> false

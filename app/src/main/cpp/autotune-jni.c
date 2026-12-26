@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "byedpi/params.h"
+#include "params.h"
 #include "main.h"
 
 int parse_args(int argc, char **argv);
