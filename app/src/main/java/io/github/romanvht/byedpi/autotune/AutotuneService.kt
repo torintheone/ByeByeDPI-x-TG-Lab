@@ -191,6 +191,7 @@ class AutotuneService : Service() {
                     AddressBook(mode == Mode.Proxy || preferences.getBoolean("ipv6_enable", false)) { InetAddress.getAllByName(it).toList() },
                     { (CommandSyntax.parse(it, ::shellSplit) as? ParseResult.Ok)?.run { AutotunePlanner.withEndpoint(this) } },
                     { CommandValidator.accepts(AutotunePlanner.expandLists(this, it)) },
+                    checkQuic = !preferences.getBoolean("quic_disable", false),
                 )
                 session = current
                 reason = coroutineScope {

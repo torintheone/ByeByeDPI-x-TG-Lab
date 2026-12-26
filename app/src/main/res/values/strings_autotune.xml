@@ -84,6 +84,9 @@
     <string name="autotune_quic">QUIC (UDP): ответили %1$d из %2$d видеосерверов.</string>
     <string name="autotune_quic_better">QUIC (UDP): ответили %1$d из %2$d видеосерверов, с изменённой обработкой %3$d.</string>
     <string name="autotune_stat_large">Загрузка больше 1 МБ: %1$s</string>
+    <string name="autotune_stat_flow">Видеосерверы, долгое соединение: %1$s</string>
+    <string name="autotune_flow_cut">С текущей стратегией соединения с видеосерверами обрываются: %1$d из %2$d, обычно после %3$s. Видео и музыка могут начинаться и останавливаться.</string>
+    <string name="autotune_large_skipped">Загрузка больше 1 МБ не проверена: %1$s.</string>
     <string name="autotune_stat_quic">QUIC: %1$s</string>
     <string name="autotune_origin_addon">вариант %1$d с дополнениями</string>
     <string name="autotune_udp">UDP (QUIC): не проверено.</string>

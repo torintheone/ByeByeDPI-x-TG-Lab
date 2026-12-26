@@ -42,6 +42,7 @@ internal class NativeEngine(
 ) {
     companion object {
         private const val TAG = "NativeEngine"
+        private val NO_QUIC = listOf("-Ku", "-V443", "-Jdrop", "-An")
 
         fun configuration(context: Context): Configuration {
             val preferences = context.getPreferences()
@@ -52,8 +53,10 @@ internal class NativeEngine(
             }
             val (defaultHost, defaultPort) = preferences.getProxyIpAndPort()
             val (host, port) = args.toList().checkIpAndPortInArgs()
+            // The first matching group wins, so this one goes before the strategy. Apps then use TCP.
+            val noQuic = if (preferences.getBoolean("quic_disable", false)) NO_QUIC else emptyList()
             return Configuration(
-                args.toList(), host ?: defaultHost, (port ?: defaultPort).toInt(),
+                args.take(1) + noQuic + args.drop(1), host ?: defaultHost, (port ?: defaultPort).toInt(),
                 dns = if (PrivateDnsUtils.getState(context) is PrivateDnsState.Configured) ""
                     else preferences.getStringNotNull("dns_ip", "1.1.1.1"),
                 ipv6 = preferences.getBoolean("ipv6_enable", false),

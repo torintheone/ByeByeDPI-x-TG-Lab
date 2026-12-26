@@ -26,18 +26,21 @@ data class Stats(
     val video: PartStats get() = sum { it == Part.YOUTUBE_VIDEO }
     val media: PartStats get() = sum { it == Part.YOUTUBE_MEDIA }
     val large: PartStats get() = sum { it == Part.YOUTUBE_LARGE }
+    val flow: PartStats get() = sum { it == Part.YOUTUBE_FLOW }
     val quic: PartStats get() = sum { it == Part.YOUTUBE_QUIC }
     val all: PartStats get() = sum { it != Part.CONTROL }
 }
 
 object Evaluation {
+    /** Not comparable with single short answers. */
+    private val EXTRAS = setOf(Part.YOUTUBE_LARGE, Part.YOUTUBE_FLOW, Part.YOUTUBE_QUIC)
     private const val TTFB_STEP_MS = 150L
     private const val SPEED_STEP = 32 * 1024L
 
     fun stats(runs: List<CandidateRun>): Stats {
         val usable = runs.filter { it.complete }
         val probes = usable.flatMap { it.probes }.filter { it.part != Part.CONTROL && !it.verdict.isInconclusive }
-        val pages = probes.filter { it.part != Part.YOUTUBE_LARGE && it.part != Part.YOUTUBE_QUIC }
+        val pages = probes.filter { it.part !in EXTRAS }
         val times = pages.filter { it.verdict.isSuccess }.map { it.ttfbMs }.sorted()
         val media = probes.filter { it.part == Part.YOUTUBE_MEDIA && it.verdict.isSuccess && it.transferMs > 0 }
         return Stats(
@@ -77,6 +80,7 @@ object Evaluation {
         val order = mutableListOf<(Candidate) -> Double>()
         order += { -primary(stats(it), target, media).rate }
         if (target == Target.BOTH) order += { -stats(it).instagram.rate }
+        order += { -stats(it).flow.rate }
         order += { -stats(it).large.rate }
         order += { -stats(it).quic.rate }
         order += { stats(it).interruptions.toDouble() / stats(it).rounds.coerceAtLeast(1) }
@@ -118,15 +122,15 @@ object Evaluation {
             val gain = pairs.sumOf { (mine, base) -> mine.rate - base.rate }
             val wins = pairs.count { (mine, base) -> mine.rate > base.rate }
             val losses = pairs.count { (mine, base) -> mine.rate < base.rate }
-            // With equal reachability, large downloads and QUIC may still decide.
-            val others = listOf<(Stats) -> PartStats>({ it.large }, { it.quic }).map { part ->
+            // With equal reachability, longer transfers and QUIC may still decide.
+            val others = listOf<(Stats) -> PartStats>({ it.flow }, { it.large }, { it.quic }).map { part ->
                 rounds.map { round ->
                     val mine = part(stats(listOf(own.getValue(round))))
                     val base = part(stats(listOf(control.getValue(round))))
                     if (mine.attempts == 0 || base.attempts == 0) 0.0 else mine.rate - base.rate
                 }
             }
-            if (gain > 0 && others[0].sum() < 0) {
+            if (gain > 0 && others.take(2).any { it.sum() < 0 }) {
                 fallback = Advice.LARGE_WORSE
                 continue
             }

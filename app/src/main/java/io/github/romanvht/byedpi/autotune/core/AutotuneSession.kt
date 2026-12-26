@@ -41,6 +41,8 @@ class AutotuneSession(
     private val read: (String) -> Strategy? = { null },
     /** The engine accepts the command. */
     private val validate: (Strategy) -> Boolean = { true },
+    /** False when the app sends no QUIC anyway. */
+    private val checkQuic: Boolean = true,
 ) {
     private val startedAt = System.currentTimeMillis()
     private val started = now()
@@ -64,6 +66,10 @@ class AutotuneSession(
     private var large: ProbeSpec? = null
     private var largeFailed = false
     private var largeMs = 0L
+    private var largeSkipped: Verdict? = null
+    /** Servers that opened, asked for more than a first answer. Used like [large]. */
+    private var flowProbes: List<ProbeSpec> = emptyList()
+    private var flowFailed = false
     private var quicProbes: List<ProbeSpec> = emptyList()
     private var ip: IpCheck? = null
     private var quic: QuicCheck? = null
@@ -78,7 +84,7 @@ class AutotuneSession(
     private val finalRuns = Evaluation.FINAL_ROUNDS * (maxFinalists + if (extras == null) 1 else 2)
 
     /** Requests kept back for the repeated comparison with the control. */
-    private val reservedRequests = finalRuns * (plan.probes.size + if (extras == null) 0 else QUIC_IN_RUN + 1) + 1 +
+    private val reservedRequests = finalRuns * (plan.probes.size + if (extras == null) 0 else QUIC_IN_RUN + FLOW_SERVERS + 1) + 1 +
             if (extras == null) 0 else QUIC_SERVERS * (Addons.quicVariants.size + 1) + MAX_ADDRESSES * plan.probes.size
 
     private fun statsOf(candidate: Candidate): Stats = Evaluation.stats(byId[candidate.id].orEmpty())
@@ -101,9 +107,17 @@ class AutotuneSession(
                     first?.probes?.any { it.part == spec.part && it.host == spec.host && !it.verdict.isSuccess } == true
         }
         publish()
-        if (extras != null) prepareLarge(extras)
+        if (extras != null) {
+            prepareFlow(control, first?.probes.orEmpty())
+            prepareLarge(extras, control)
+        }
         publish(Stage.SCREENING)
         val searchEnd = search()
+        // What the control could not even begin may work with the best variant.
+        ranked().firstOrNull()?.takeIf { extras != null && score(it) > 0 }?.let { top ->
+            if (flowProbes.isEmpty()) prepareFlow(top, byId[top.id].orEmpty().flatMap { it.probes })
+            if (large == null && largeSkipped != Verdict.BUDGET_EXCEEDED) prepareLarge(extras!!, top)
+        }
         val extended = if (extras == null) null else extend()
         val chosen = ranked().filter { score(it) > 0 && it != extended }.take(maxFinalists) + listOfNotNull(extended)
         synchronized(lock) { finalists = chosen }
@@ -158,28 +172,65 @@ class AutotuneSession(
         return IpCheck(four.known(), four.opened(), six.known(), six.opened()).takeIf { it.checked4 > 0 && it.checked6 > 0 }
     }
 
-    /** Finds the large file and tries it with the control. A link given by the person takes its place. */
-    private suspend fun prepareLarge(extras: ProbePlan.Extras) {
-        // The final comparison must fit, and something must be left for the search itself.
-        if (budget.bytesLeft < ProbePlan.LARGE.toLong() * (finalRuns + 2)) return
+    /** Looks for servers that open and then fall silent. */
+    private suspend fun prepareFlow(candidate: Candidate, results: List<ProbeResult>) {
+        val open = results.filter { it.part == Part.YOUTUBE_VIDEO && it.verdict.isSuccess }.map { it.host }.toSet()
+        val specs = plan.probes.filter { it.part == Part.YOUTUBE_VIDEO && it.host in open }.take(FLOW_SERVERS).map(ProbePlan::flow)
+        if (specs.isEmpty() || budget.bytesLeft < ProbePlan.FLOW.toLong() * specs.size * (finalRuns + 2)) return
         try {
             withTimeoutOrNull((remainingMs / 6).coerceAtLeast(1)) {
-                launcher.use(control.command) { port ->
-                    val link = plan.probes.firstOrNull { it.part == Part.YOUTUBE_MEDIA && media }
-                    val file = link?.copy(readLimit = ProbePlan.LARGE)
-                        ?: client.read(extras.index, port, INDEX_LIMIT)?.let { ProbePlan.largeFile(extras.index, it) }
-                        ?: return@use
-                    val begin = now()
-                    val results = List(2) { client.probe(file, port) }.takeWhile { !it.verdict.isInconclusive }
-                    // Refusals and missing files say nothing about a filter.
-                    if (results.isEmpty() || results.all { it.verdict in NOT_FILTERED }) return@use
-                    large = file.copy(part = if (link != null) Part.YOUTUBE_MEDIA else Part.YOUTUBE_LARGE)
-                    largeMs = (now() - begin) / results.size
-                    largeFailed = link == null && results.none { it.verdict.isSuccess }
+                launcher.use(candidate.command) { port ->
+                    val first = specs.zip(probeAll(specs, port))
+                    val again = first.filterNot { it.second.verdict.isSuccess }.map { it.first }
+                    val second = probeAll(again, port)
+                    flowProbes = specs
+                    flowFailed = candidate.id == 0 && second.any { !it.verdict.isSuccess && !it.verdict.isInconclusive }
                 }
             }
         } catch (_: EngineStartException) {
         }
+    }
+
+    /** Finds the large file and tries it with [candidate]. A link given by the person takes its place. */
+    private suspend fun prepareLarge(extras: ProbePlan.Extras, candidate: Candidate) {
+        // The final comparison must fit, and something must be left for the search itself.
+        if (budget.bytesLeft < ProbePlan.LARGE.toLong() * (finalRuns + 2)) {
+            largeSkipped = Verdict.BUDGET_EXCEEDED
+            return
+        }
+        largeSkipped = Verdict.TIMEOUT
+        try {
+            withTimeoutOrNull((remainingMs / 6).coerceAtLeast(1)) {
+                launcher.use(candidate.command) { port ->
+                    val link = plan.probes.firstOrNull { it.part == Part.YOUTUBE_MEDIA && media }
+                    val file = link?.copy(readLimit = ProbePlan.LARGE)
+                        ?: findLarge(extras, port)
+                        ?: return@use
+                    val begin = now()
+                    val results = List(2) { client.probe(file, port) }.takeWhile { !it.verdict.isInconclusive }
+                    // Refusals and missing files say nothing about a filter.
+                    if (results.isEmpty() || results.all { it.verdict in NOT_FILTERED }) {
+                        largeSkipped = results.firstOrNull()?.verdict ?: Verdict.BUDGET_EXCEEDED
+                        return@use
+                    }
+                    largeSkipped = null
+                    large = file.copy(part = if (link != null) Part.YOUTUBE_MEDIA else Part.YOUTUBE_LARGE)
+                    largeMs = (now() - begin) / results.size
+                    largeFailed = candidate.id == 0 && link == null && results.none { it.verdict.isSuccess }
+                }
+            }
+        } catch (_: EngineStartException) {
+        }
+    }
+
+    private suspend fun findLarge(extras: ProbePlan.Extras, port: Int): ProbeSpec? {
+        // One lost answer must not switch the check off.
+        for (index in extras.indexes + extras.indexes) {
+            val (text, verdict) = client.read(index, port, INDEX_LIMIT)
+            text?.let { ProbePlan.largeFile(index, it) }?.let { return it }
+            largeSkipped = if (text != null) Verdict.HTTP_ERROR else verdict
+        }
+        return null
     }
 
     /**
@@ -223,6 +274,7 @@ class AutotuneSession(
 
     /** Returns null when the strategy already does as well as every variant. */
     private suspend fun chooseQuic(strategy: Strategy): List<Arg>? {
+        if (!checkQuic) return null
         val hosts = (plan.pool + plan.probes.filter { it.part == Part.YOUTUBE_VIDEO }).map { it.host }.distinct()
             .filter { addresses?.isKnown(it) == true }.take(QUIC_SERVERS)
         if (hosts.isEmpty()) return null
@@ -302,7 +354,7 @@ class AutotuneSession(
     }
 
     private fun primaryAndRest(candidate: Candidate): Double =
-        statsOf(candidate).let { score(candidate) * 100 + it.large.rate * 10 + it.all.rate }
+        statsOf(candidate).let { score(candidate) * 100 + it.flow.rate * 10 + it.large.rate * 10 + it.all.rate }
 
     /** Returns a reason to stop the search, or null to go on. */
     private suspend fun screen(candidate: Candidate, round: Int): StopReason? {
@@ -351,7 +403,8 @@ class AutotuneSession(
         val file = large?.takeIf { phase == Phase.FINAL || largeFailed }
         val probes = plan.probes.filter { file == null || it.part != Part.YOUTUBE_MEDIA } +
                 listOfNotNull(plan.control.takeIf { withControlResource }) +
-                if (phase == Phase.FINAL) quicProbes else emptyList()
+                (if (phase == Phase.FINAL) quicProbes else emptyList()) +
+                if (phase == Phase.FINAL || flowFailed) flowProbes else emptyList()
         var error: StartError? = null
         val results = try {
             withTimeoutOrNull(remainingMs.coerceAtLeast(1)) {
@@ -441,12 +494,14 @@ class AutotuneSession(
             servers = servers,
             ip = ip,
             quic = quic,
+            largeSkipped = largeSkipped.takeIf { large == null },
         )
     }
 
     companion object {
         private const val QUIC_SERVERS = 6
         private const val QUIC_IN_RUN = 3
+        private const val FLOW_SERVERS = 3
         private const val MAX_ADDRESSES = 3
         private const val MAX_IP_SERVERS = 8
         private const val INDEX_LIMIT = 32 * 1024

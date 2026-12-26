@@ -69,6 +69,8 @@ internal class ReportText(private val context: Context) {
         }
         val large = statsOf(report, 0).large
         if (large.attempts > 0 && large.ok < large.attempts) add(text(R.string.autotune_large_cut))
+        flowCut(report)?.let { add(it) }
+        skipped(report)?.let { add(it) }
         report.recommendation.candidateId?.let { id -> report.candidates.firstOrNull { it.id == id } }
             ?.takeIf { "-Ctcp://" in it.command }?.let { add(text(R.string.autotune_other_address)) }
         if (report.controlResourceOk == false) add(text(R.string.autotune_control_failed))
@@ -76,6 +78,16 @@ internal class ReportText(private val context: Context) {
         add(text(if (report.mediaConfirmed) R.string.autotune_media_checked else R.string.autotune_only_reachability))
         add(udp(report))
     }.joinToString("\n")
+
+    /** How far connections to video servers get with the original strategy. */
+    private fun flowCut(report: SessionReport): String? {
+        val flows = report.runs.filter { it.candidateId == 0 && it.complete }.flatMap { it.probes }.filter { it.part == Part.YOUTUBE_FLOW }
+        val cut = flows.filter { it.verdict.isInterruption }
+        if (cut.isEmpty()) return null
+        return text(R.string.autotune_flow_cut, cut.size, flows.size, size(cut.map { it.bytes }.sorted()[cut.size / 2]))
+    }
+
+    private fun skipped(report: SessionReport): String? = report.largeSkipped?.let { text(R.string.autotune_large_skipped, verdict(it)) }
 
     private fun udp(report: SessionReport): String = report.quic?.let {
         if (it.best > it.opened) text(R.string.autotune_quic_better, it.opened, it.servers, it.best)
@@ -118,6 +130,8 @@ internal class ReportText(private val context: Context) {
         startError(report, candidate.id)?.let { appendLine(it) }
         val stats = statsOf(report, candidate.id)
         appendLine(stats(stats))
+        flowCut(report)?.takeIf { candidate.id == 0 }?.let { appendLine(it) }
+        skipped(report)?.let { appendLine(it) }
         appendLine(udp(report))
         appendLine()
         appendLine(text(R.string.autotune_details_origin, origin(candidate)))
@@ -138,11 +152,18 @@ internal class ReportText(private val context: Context) {
         appendLine()
         appendLine(text(R.string.autotune_details_hosts))
         report.runs.filter { it.candidateId == candidate.id && it.complete }.flatMap { it.probes }
-            .groupBy { if (it.part == Part.YOUTUBE_QUIC) "${it.host} (QUIC)" else it.host }
+            .groupBy {
+                when (it.part) {
+                    Part.YOUTUBE_QUIC -> "${it.host} (QUIC)"
+                    Part.YOUTUBE_FLOW -> "${it.host} (64 KB)"
+                    else -> it.host
+                }
+            }
             .forEach { (host, probes) ->
                 val status = probes.map { it.httpStatus }.filter { it > 0 }.distinct().joinToString("/")
                 append(host).append(": ").append(text(R.string.autotune_ratio, probes.count { it.verdict.isSuccess }, probes.size))
-                appendLine(if (status.isEmpty()) "" else ", HTTP $status")
+                append(if (status.isEmpty()) "" else ", HTTP $status")
+                appendLine(if (probes.any { it.part == Part.YOUTUBE_FLOW }) ", ${size(probes.minOf { it.bytes })}" else "")
             }
         appendLine()
         append(text(
@@ -194,6 +215,7 @@ internal class ReportText(private val context: Context) {
             Part.YOUTUBE_MEDIA to R.string.autotune_stat_media,
             Part.YOUTUBE_LARGE to R.string.autotune_stat_large,
             Part.YOUTUBE_VIDEO to R.string.autotune_stat_video,
+            Part.YOUTUBE_FLOW to R.string.autotune_stat_flow,
             Part.YOUTUBE_QUIC to R.string.autotune_stat_quic,
             Part.YOUTUBE_API to R.string.autotune_stat_api,
             Part.YOUTUBE_UI to R.string.autotune_stat_ui,

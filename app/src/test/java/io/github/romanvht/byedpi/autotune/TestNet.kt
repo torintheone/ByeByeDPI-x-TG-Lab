@@ -52,11 +52,16 @@ class TestNet : Closeable {
     }
 
     private fun serve(socket: Socket) {
+        while (answer(socket)) Unit
+    }
+
+    /** Returns true when the client keeps the connection. */
+    private fun answer(socket: Socket): Boolean {
         val input = socket.getInputStream()
         val head = StringBuilder()
         while (!head.endsWith("\r\n\r\n")) {
             val next = input.read()
-            if (next < 0) return
+            if (next < 0) return false
             head.append(next.toChar())
         }
         val request = head.toString()
@@ -64,6 +69,7 @@ class TestNet : Closeable {
         requests += host
         val reply = replies[host] ?: Reply { _, out, _ -> out.text("HTTP/1.1 204 No Content\r\n\r\n") }
         reply.respond(request, socket.getOutputStream(), socket)
+        return "Connection: keep-alive" in request && !socket.isClosed
     }
 
     private fun tunnel(client: Socket) {

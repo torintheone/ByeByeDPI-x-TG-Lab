@@ -189,7 +189,7 @@ object CommandSyntax {
             'W', 'x' -> numberIn(0L..10_000)
             '/' -> numberIn(0L..32)
             'T' -> value.split(':').let { parts -> parts.size <= 4 && parts.all { it.toFloatOrNull()?.let { n -> n >= 0 } == true } }
-            'J' -> value.split(',').all { it == "v2" || it.matches(Regex("""pad=([1-9]\d?|100)""")) }
+            'J' -> value.split(',').all { it == "v2" || it == "drop" || it.matches(Regex("""pad=([1-9]\d?|100)""")) }
             'G' -> value.toFloatOrNull()?.let { it > 0 && it <= 60 } == true
             'C' -> ADDRESS.matchEntire(value)?.groupValues?.drop(1)?.all { it.toInt() <= 255 } == true
             'H', 'j', 'l' -> value.length > 1

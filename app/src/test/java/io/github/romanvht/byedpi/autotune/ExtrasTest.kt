@@ -13,7 +13,9 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.Socket
 import java.net.UnknownHostException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicInteger
@@ -142,7 +144,7 @@ class ExtrasTest {
     }
 
     private fun plan(hosts: IntRange) = hosts.map { ProbeSpec(Part.YOUTUBE_VIDEO, "https://v$it.example.com:${net.httpsPort}/", Expect.AVAILABILITY, 1000) }.let {
-        ProbePlan(it, null, it, ProbePlan.Extras("https://www.example.com:${net.httpsPort}/iframe_api"))
+        ProbePlan(it, null, it, ProbePlan.Extras(listOf("https://www.example.com:${net.httpsPort}/iframe_api")))
     }
 
     @Test
@@ -156,6 +158,54 @@ class ExtrasTest {
         assertTrue(report.bodyBytes <= Limits.of(SearchMode.QUICK).maxBodyBytes)
     }
 
+    /** Answers 1000 bytes a time and falls silent after [limit] of them when [cut] says so. */
+    private fun serveFlow(host: String, limit: Int, cut: () -> Boolean) {
+        val sent = ConcurrentHashMap<Socket, Int>()
+        net.replies[host] = TestNet.Reply { request, out, socket ->
+            if ("generate_204" in request) return@Reply out.text("HTTP/1.1 204 No Content\r\n\r\n")
+            val total = sent.merge(socket, 1000, Int::plus)!!
+            if (total > limit && cut()) Thread.sleep(3_000)
+            else out.text("HTTP/1.1 404 Not Found\r\nContent-Length: 960\r\n\r\n" + "x".repeat(960))
+        }
+    }
+
+    @Test
+    fun connectionsCutAfterSomeKilobytesAreNoticed() = runBlocking {
+        var cut = true
+        serveFlow("v1.example.com", 16_000) { cut }
+        val client = ProbeClient(TestNet.tls, Budget(50, 1_000_000), 700)
+        val server = plan(1..1).pool.single()
+        suspend fun flow() = client.probe(ProbePlan.flow(server), net.socksPort)
+        // The usual check sees nothing.
+        assertEquals(Verdict.REACHABLE, client.probe(server, net.socksPort).verdict)
+        val broken = flow()
+        assertEquals(Verdict.STALLED, broken.verdict)
+        assertTrue(broken.bytes.toString(), broken.bytes in 15_000..17_000)
+        cut = false
+        val whole = flow()
+        assertEquals(Verdict.CONTENT_OK, whole.verdict)
+        assertTrue(whole.bytes.toString(), whole.bytes in ProbePlan.FLOW..ProbePlan.FLOW + 2000)
+        // A server that ends the connection by itself is not a cut.
+        net.replies["v1.example.com"] = TestNet.Reply { _, out, socket ->
+            out.text("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 2\r\n\r\nno")
+            socket.close()
+        }
+        assertEquals(Verdict.REACHABLE, flow().verdict)
+    }
+
+    @Test
+    fun strategyThatKeepsConnectionsAliveWins() = runBlocking {
+        for (host in listOf("v1.example.com", "v2.example.com")) serveFlow(host, 16_000) { "-r" !in active }
+        serveLargeFile { true }
+        val session = session(plan(1..2), null)
+        val report = session.report(session.run())
+        val control = Evaluation.stats(report.runs.filter { it.candidateId == 0 && it.phase == Phase.FINAL })
+        assertEquals(PartStats(6, 6), control.video)
+        assertEquals(PartStats(0, 6), control.flow)
+        assertEquals(Advice.USE_CANDIDATE, report.recommendation.advice)
+        assertTrue("-r" in report.candidates.single { it.id == report.recommendation.candidateId }.command)
+    }
+
     @Test
     fun missingLargeFileDoesNotSpoilTheSearch() = runBlocking {
         net.replies["www.example.com"] = TestNet.Reply { _, out, _ -> out.text("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n") }
@@ -163,6 +213,7 @@ class ExtrasTest {
         val report = session.report(session.run())
         assertEquals(Advice.KEEP_NO_GAIN, report.recommendation.advice)
         assertTrue(report.runs.none { run -> run.probes.any { it.part == Part.YOUTUBE_LARGE } })
+        assertEquals("the reason is reported", Verdict.HTTP_ERROR, report.largeSkipped)
     }
 
     @Test
@@ -251,6 +302,15 @@ class ExtrasTest {
             }
             assertEquals(Verdict.REACHABLE, verdict)
             assertEquals(listOf("1200:6b3343cf", "1282:00000001"), seen.toList())
+
+            // What the setting puts before a strategy.
+            seen.clear()
+            val dropped = withEngine("-Ku -V${server.localPort} -Jdrop -An -Ku -a2 -An -s1") { port ->
+                val client = ProbeClient(TestNet.tls, Budget(10, 1000), 800, addresses = AddressBook(false) { listOf(InetAddress.getByName("127.0.0.1")) }, quicPort = server.localPort)
+                runBlocking { client.probe(ProbeSpec(Part.YOUTUBE_QUIC, "https://v1.example.com/", Expect.QUIC, 0), port) }.verdict
+            }
+            assertEquals(Verdict.TIMEOUT, dropped)
+            assertTrue(seen.toString(), seen.isEmpty())
         }
     }
 }

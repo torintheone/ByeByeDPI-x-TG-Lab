@@ -186,11 +186,15 @@ class ProbeClient(
         var text: ByteArrayOutputStream? = null
     }
 
-    /** Body of a small text, or null when it was not received in full. */
-    suspend fun read(url: String, proxyPort: Int, limit: Int): String? {
+    /** Body of a small text, or the reason why it was not received in full. */
+    suspend fun read(url: String, proxyPort: Int, limit: Int): Pair<String?, Verdict> {
         val text = ByteArrayOutputStream()
         val result = probe(ProbeSpec(Part.CONTROL, url, Expect.AVAILABILITY, limit), proxyPort, text)
-        return if (result.verdict.isSuccess && result.httpStatus == 200) text.toString("ISO-8859-1") else null
+        return when {
+            !result.verdict.isSuccess -> null to result.verdict
+            result.httpStatus != 200 -> null to Verdict.HTTP_ERROR
+            else -> text.toString("ISO-8859-1") to result.verdict
+        }
     }
 
     private fun execute(spec: ProbeSpec, proxyPort: Int, connection: Connection, text: ByteArrayOutputStream?): ProbeResult {
@@ -257,11 +261,11 @@ class ProbeClient(
                 val socket = tls.connect(raw, target.host, target.port)
                 connection.use(socket)
                 socket.soTimeout = timeoutMs
+                if (spec.expect == Expect.FLOW) return keepAsking(spec, target, socket, state)
                 val ranged = spec.expect == Expect.MEDIA || spec.expect == Expect.FILE
                 socket.outputStream.write(buildString {
-                    append("GET ${target.path} HTTP/1.1\r\nHost: ${target.authority}\r\n")
-                    append("User-Agent: Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36\r\n")
-                    append("Accept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n")
+                    append(target.request())
+                    append("Connection: close\r\n")
                     if (ranged) append("Range: bytes=0-${spec.readLimit - 1}\r\n")
                     append("\r\n")
                 }.toByteArray(Charsets.ISO_8859_1))
@@ -285,6 +289,67 @@ class ProbeClient(
             }
         }
         return Verdict.BAD_REDIRECT
+    }
+
+    /**
+     * Asks for the same small page over one connection. Each answer is short, but a filter that
+     * counts the bytes of a connection sees one long transfer.
+     */
+    private fun keepAsking(spec: ProbeSpec, target: HttpsTarget, socket: Socket, state: State): Verdict {
+        val started = System.nanoTime()
+        val batch = (target.request() + "Connection: keep-alive\r\n\r\n").repeat(FLOW_BATCH).toByteArray(Charsets.ISO_8859_1)
+        val input = BufferedInputStream(socket.inputStream, 8192)
+        val buffer = ByteArray(8192)
+        try {
+            for (round in 1..FLOW_ROUNDS) {
+                socket.outputStream.write(batch)
+                socket.outputStream.flush()
+                for (answer in 1..FLOW_BATCH) {
+                    val head = readHead(input) ?: throw EOFException()
+                    if (state.status == 0) {
+                        state.status = head.status
+                        state.ttfb = (System.nanoTime() - started) / 1_000_000
+                        state.bodyStarted = System.nanoTime()
+                    }
+                    val chunked = head.headers["transfer-encoding"].orEmpty().contains("chunked", ignoreCase = true)
+                    val body: InputStream = if (chunked) ChunkedInput(input) else input
+                    var left = when {
+                        head.status == 204 || head.status == 304 -> 0L
+                        chunked -> Long.MAX_VALUE
+                        // Without a length the answer ends with the connection, which proves nothing.
+                        else -> head.headers["content-length"]?.toLongOrNull() ?: return Verdict.REACHABLE
+                    }
+                    if (!count(head.size, state)) return Verdict.BUDGET_EXCEEDED
+                    while (left > 0 && state.bytes < spec.readLimit) {
+                        val read = body.read(buffer, 0, minOf(buffer.size.toLong(), left).toInt())
+                        if (read < 0) {
+                            if (chunked) break
+                            throw EOFException()
+                        }
+                        left -= read
+                        if (!count(read, state)) return Verdict.BUDGET_EXCEEDED
+                    }
+                    if (state.bytes >= spec.readLimit) return Verdict.CONTENT_OK
+                    // The server ends the connection by itself.
+                    if (head.headers["connection"].equals("close", ignoreCase = true)) return Verdict.REACHABLE
+                }
+                // Slow, but not cut.
+                if (System.nanoTime() - started > timeoutMs * 2_000_000L) return Verdict.REACHABLE
+            }
+        } catch (e: Failure) {
+            throw e
+        } catch (e: IOException) {
+            if (state.bytes == 0L) throw e
+            return if (e is SocketTimeoutException) Verdict.STALLED else Verdict.PARTIAL_BODY
+        }
+        return Verdict.REACHABLE
+    }
+
+    private fun count(size: Int, state: State): Boolean {
+        val granted = budget.takeBytes(size)
+        state.bytes += granted
+        state.lastByte = System.nanoTime()
+        return granted == size
     }
 
     private fun Connection.closeCurrent(raw: Socket) {
@@ -409,7 +474,7 @@ class ProbeClient(
         }
     }
 
-    private class Head(val status: Int, val headers: Map<String, String>)
+    private class Head(val status: Int, val headers: Map<String, String>, val size: Int)
 
     private fun readHead(input: InputStream): Head? {
         var size = 0
@@ -432,7 +497,7 @@ class ProbeClient(
                 if (next.isEmpty()) break
                 headers[next.substringBefore(':').trim().lowercase(Locale.ROOT)] = next.substringAfter(':', "").trim()
             }
-            if (status !in 100..199) return Head(status, headers)
+            if (status !in 100..199) return Head(status, headers, size)
         }
     }
 
@@ -477,10 +542,17 @@ class ProbeClient(
 
     class HttpsTarget(val host: String, val port: Int, val path: String) {
         val authority: String get() = if (port == 443) host else "$host:$port"
+
+        /** Without the line about the connection and the empty one at the end. */
+        fun request(): String = "GET $path HTTP/1.1\r\nHost: $authority\r\n" +
+                "User-Agent: Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36\r\n" +
+                "Accept: */*\r\nAccept-Encoding: identity\r\n"
     }
 
     companion object {
         private const val MAX_REDIRECTS = 3
+        private const val FLOW_BATCH = 8
+        private const val FLOW_ROUNDS = 12
         /** Bytes per millisecond, about 0.5 Mbit/s. */
         private const val SLOWEST = 64
         private const val MAX_HEAD = 32 * 1024

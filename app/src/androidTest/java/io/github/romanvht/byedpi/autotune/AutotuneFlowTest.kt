@@ -156,7 +156,9 @@ class AutotuneFlowTest {
         assertTrue(report.runs.all { it.startError == null })
         assertNotNull("QUIC was asked", report.quic)
         android.util.Log.i("AutotuneFlowTest", "ip=${report.ip} quic=${report.quic} large=" +
-                report.runs.flatMap { it.probes }.filter { it.part == Part.YOUTUBE_LARGE }.map { "${it.verdict} ${it.httpStatus} ${it.bytes}" })
+                report.runs.flatMap { it.probes }.filter { it.part == Part.YOUTUBE_LARGE }.map { "${it.verdict} ${it.httpStatus} ${it.bytes}" } + " skipped=${report.largeSkipped} flow=" +
+                report.runs.flatMap { it.probes }.filter { it.part == Part.YOUTUBE_FLOW }.map { "${it.verdict} ${it.httpStatus} ${it.bytes}" })
+        assertTrue(report.runs.flatMap { it.probes }.any { it.part == Part.YOUTUBE_FLOW })
         // An extended original has its additions around it, every other variant in front of it.
         assertTrue(report.candidates.drop(1).all { if (it.origin == Origin.ADDON) command in it.command else it.command.endsWith("-An $command") })
         assertEquals(command, context.getPreferences().getCmdArgs())
@@ -190,6 +192,8 @@ class AutotuneFlowTest {
 
     @Test
     fun applyAndReturn() = runBlocking {
+        // The strategy must also start behind the group that drops QUIC.
+        context.getPreferences().edit(commit = true) { putBoolean("quic_disable", true) }
         assertTrue(ServiceManager.waitStart(context, Mode.Proxy))
         assertEquals(AutotuneProfiles.Outcome.APPLIED, onMain { AutotuneProfiles.apply(context, "-d1+s -a1") })
         assertEquals("-d1+s -a1", context.getPreferences().getCmdArgs())

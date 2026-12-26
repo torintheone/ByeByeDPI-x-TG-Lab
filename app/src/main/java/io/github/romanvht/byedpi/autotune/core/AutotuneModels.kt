@@ -10,6 +10,8 @@ enum class Part {
     YOUTUBE_UI, YOUTUBE_API, YOUTUBE_THUMBS, YOUTUBE_VIDEO, YOUTUBE_MEDIA,
     /** More than 1 MiB over one connection: some filters cut a flow only after that. */
     YOUTUBE_LARGE,
+    /** Many small answers of a video server over one connection: some filters cut it after 16 KB or so. */
+    YOUTUBE_FLOW,
     /** First answer of a video server over UDP. */
     YOUTUBE_QUIC,
     INSTAGRAM_API, INSTAGRAM_MEDIA,
@@ -28,6 +30,8 @@ enum class Expect {
     MEDIA,
     /** The beginning of any large file. */
     FILE,
+    /** Repeated requests over one connection until [ProbeSpec.readLimit] bytes came back. */
+    FLOW,
     /** Any QUIC answer to our first packet. Uses UDP. */
     QUIC,
 }
@@ -207,6 +211,8 @@ data class SessionReport(
     val servers: ServerCheck? = null,
     val ip: IpCheck? = null,
     val quic: QuicCheck? = null,
+    /** Why the large download was left out. */
+    val largeSkipped: Verdict? = null,
 )
 
 enum class PlaybackMark { PLAYS, PLAYS_WITH_STOPS, DOES_NOT_PLAY }
