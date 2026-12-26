@@ -297,42 +297,43 @@ class ProbeClient(
      */
     private fun keepAsking(spec: ProbeSpec, target: HttpsTarget, socket: Socket, state: State): Verdict {
         val started = System.nanoTime()
-        val batch = (target.request() + "Connection: keep-alive\r\n\r\n").repeat(FLOW_BATCH).toByteArray(Charsets.ISO_8859_1)
+        val question = (target.request() + "Connection: keep-alive\r\n\r\n").toByteArray(Charsets.ISO_8859_1)
         val input = BufferedInputStream(socket.inputStream, 8192)
         val buffer = ByteArray(8192)
+        var answers = 0
         try {
-            for (round in 1..FLOW_ROUNDS) {
-                socket.outputStream.write(batch)
+            // One at a time: video servers ignore requests sent ahead.
+            while (answers < FLOW_ANSWERS) {
+                socket.outputStream.write(question)
                 socket.outputStream.flush()
-                for (answer in 1..FLOW_BATCH) {
-                    val head = readHead(input) ?: throw EOFException()
-                    if (state.status == 0) {
-                        state.status = head.status
-                        state.ttfb = (System.nanoTime() - started) / 1_000_000
-                        state.bodyStarted = System.nanoTime()
-                    }
-                    val chunked = head.headers["transfer-encoding"].orEmpty().contains("chunked", ignoreCase = true)
-                    val body: InputStream = if (chunked) ChunkedInput(input) else input
-                    var left = when {
-                        head.status == 204 || head.status == 304 -> 0L
-                        chunked -> Long.MAX_VALUE
-                        // Without a length the answer ends with the connection, which proves nothing.
-                        else -> head.headers["content-length"]?.toLongOrNull() ?: return Verdict.REACHABLE
-                    }
-                    if (!count(head.size, state)) return Verdict.BUDGET_EXCEEDED
-                    while (left > 0 && state.bytes < spec.readLimit) {
-                        val read = body.read(buffer, 0, minOf(buffer.size.toLong(), left).toInt())
-                        if (read < 0) {
-                            if (chunked) break
-                            throw EOFException()
-                        }
-                        left -= read
-                        if (!count(read, state)) return Verdict.BUDGET_EXCEEDED
-                    }
-                    if (state.bytes >= spec.readLimit) return Verdict.CONTENT_OK
-                    // The server ends the connection by itself.
-                    if (head.headers["connection"].equals("close", ignoreCase = true)) return Verdict.REACHABLE
+                val head = readHead(input) ?: throw EOFException()
+                if (answers == 0) {
+                    state.status = head.status
+                    state.ttfb = (System.nanoTime() - started) / 1_000_000
+                    state.bodyStarted = System.nanoTime()
                 }
+                val chunked = head.headers["transfer-encoding"].orEmpty().contains("chunked", ignoreCase = true)
+                val body: InputStream = if (chunked) ChunkedInput(input) else input
+                var left = when {
+                    head.status == 204 || head.status == 304 -> 0L
+                    chunked -> Long.MAX_VALUE
+                    // Without a length the answer ends with the connection, which proves nothing.
+                    else -> head.headers["content-length"]?.toLongOrNull() ?: return Verdict.REACHABLE
+                }
+                if (!count(head.size, state)) return Verdict.BUDGET_EXCEEDED
+                while (left > 0 && state.bytes < spec.readLimit) {
+                    val read = body.read(buffer, 0, minOf(buffer.size.toLong(), left).toInt())
+                    if (read < 0) {
+                        if (chunked) break
+                        throw EOFException()
+                    }
+                    left -= read
+                    if (!count(read, state)) return Verdict.BUDGET_EXCEEDED
+                }
+                if (state.bytes >= spec.readLimit) return Verdict.CONTENT_OK
+                // The server ends the connection by itself.
+                if (head.headers["connection"].equals("close", ignoreCase = true)) return Verdict.REACHABLE
+                answers++
                 // Slow, but not cut.
                 if (System.nanoTime() - started > timeoutMs * 2_000_000L) return Verdict.REACHABLE
             }
@@ -340,6 +341,8 @@ class ProbeClient(
             throw e
         } catch (e: IOException) {
             if (state.bytes == 0L) throw e
+            // The server may simply not want to answer again on the same connection.
+            if (answers < FLOW_PROOF) return Verdict.REACHABLE
             return if (e is SocketTimeoutException) Verdict.STALLED else Verdict.PARTIAL_BODY
         }
         return Verdict.REACHABLE
@@ -551,8 +554,9 @@ class ProbeClient(
 
     companion object {
         private const val MAX_REDIRECTS = 3
-        private const val FLOW_BATCH = 8
-        private const val FLOW_ROUNDS = 12
+        private const val FLOW_ANSWERS = 100
+        /** So many answers show that the server keeps connections, and silence after them is a cut. */
+        private const val FLOW_PROOF = 3
         /** Bytes per millisecond, about 0.5 Mbit/s. */
         private const val SLOWEST = 64
         private const val MAX_HEAD = 32 * 1024

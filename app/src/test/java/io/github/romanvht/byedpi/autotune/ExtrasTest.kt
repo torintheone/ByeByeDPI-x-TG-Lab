@@ -185,7 +185,10 @@ class ExtrasTest {
         val whole = flow()
         assertEquals(Verdict.CONTENT_OK, whole.verdict)
         assertTrue(whole.bytes.toString(), whole.bytes in ProbePlan.FLOW..ProbePlan.FLOW + 2000)
-        // A server that ends the connection by itself is not a cut.
+        // A server that answers only once is not a cut.
+        serveFlow("v1.example.com", 1_000) { true }
+        assertEquals(Verdict.REACHABLE, flow().verdict)
+        // Neither is one that ends the connection by itself.
         net.replies["v1.example.com"] = TestNet.Reply { _, out, socket ->
             out.text("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 2\r\n\r\nno")
             socket.close()

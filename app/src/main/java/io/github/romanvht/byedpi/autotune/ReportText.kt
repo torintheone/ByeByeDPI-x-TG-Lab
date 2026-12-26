@@ -155,7 +155,7 @@ internal class ReportText(private val context: Context) {
             .groupBy {
                 when (it.part) {
                     Part.YOUTUBE_QUIC -> "${it.host} (QUIC)"
-                    Part.YOUTUBE_FLOW -> "${it.host} (64 KB)"
+                    Part.YOUTUBE_FLOW -> "${it.host} (40 KB)"
                     else -> it.host
                 }
             }

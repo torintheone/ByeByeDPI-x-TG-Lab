@@ -42,7 +42,7 @@ data class ProbePlan(
         /** Flows were seen cut at 0.93 to 1.06 MB. */
         const val LARGE = 1280 * 1024
         /** Flows to some networks were seen cut after 14 to 34 KB. */
-        const val FLOW = 64 * 1024
+        const val FLOW = 40 * 1024
         private val PLAYER = Regex("""/s/player/([0-9a-f]{6,16})/""")
 
         /** The player script of YouTube is about 3 MB. [index] is the text of the page that names it. */

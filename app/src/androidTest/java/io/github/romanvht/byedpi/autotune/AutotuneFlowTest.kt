@@ -158,7 +158,9 @@ class AutotuneFlowTest {
         android.util.Log.i("AutotuneFlowTest", "ip=${report.ip} quic=${report.quic} large=" +
                 report.runs.flatMap { it.probes }.filter { it.part == Part.YOUTUBE_LARGE }.map { "${it.verdict} ${it.httpStatus} ${it.bytes}" } + " skipped=${report.largeSkipped} flow=" +
                 report.runs.flatMap { it.probes }.filter { it.part == Part.YOUTUBE_FLOW }.map { "${it.verdict} ${it.httpStatus} ${it.bytes}" })
-        assertTrue(report.runs.flatMap { it.probes }.any { it.part == Part.YOUTUBE_FLOW })
+        // Nothing cuts connections here, so silence would be a mistake of the check.
+        val flows = report.runs.filter { it.phase == Phase.FINAL && it.candidateId == 0 }.flatMap { it.probes }.filter { it.part == Part.YOUTUBE_FLOW }
+        assertTrue(flows.toString(), flows.any { it.verdict == Verdict.CONTENT_OK })
         // An extended original has its additions around it, every other variant in front of it.
         assertTrue(report.candidates.drop(1).all { if (it.origin == Origin.ADDON) command in it.command else it.command.endsWith("-An $command") })
         assertEquals(command, context.getPreferences().getCmdArgs())
